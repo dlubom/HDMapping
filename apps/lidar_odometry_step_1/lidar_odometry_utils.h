@@ -231,6 +231,9 @@ struct LidarOdometryParams
     // which keeps the trajectory level without levelling the scanner. Off: the AHRS gives orientation increments only.
     bool use_imu_gravity_constraint = false;
     double imu_gravity_constraint_1_sigma_deg = 0.3;
+    // Windows with too few points are skipped together with their IMU samples. On: the rotation the IMU measured over
+    // the skipped windows turns the first node of the next window. Off: that rotation is lost.
+    bool carry_imu_rotation_over_skipped_windows = false;
     // runtime: the AHRS gravity axis in map coordinates, set when the odometry starts (z unless the start pose m_g was edited)
     Eigen::Vector3d imu_gravity_axis_in_map = Eigen::Vector3d::UnitZ();
 
