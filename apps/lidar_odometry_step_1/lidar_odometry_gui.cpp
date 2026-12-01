@@ -1032,6 +1032,17 @@ void settings_gui()
                                           "Trapezoidal, gravity comp., AHRS velocity", "Kalman, gravity comp., AHRS velocity" };
                 ImGui::Combo("IMU preintegration method", &params.imu_preintegration_method, methods, IM_ARRAYSIZE(methods));
             }
+            ImGui::Checkbox("Use IMU gravity constraint", &params.use_imu_gravity_constraint);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "Every trajectory node observes the gravity direction measured by the IMU, so the result stays level "
+                    "without levelling the scanner. Not used with lidar-only odometry.");
+            if (params.use_imu_gravity_constraint)
+            {
+                ImGui::InputDouble("IMU gravity sigma [deg]", &params.imu_gravity_constraint_1_sigma_deg, 0.0, 0.0, "%.3f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Uncertainty of the measured gravity direction per node. Smaller pulls harder towards level.");
+            }
             if (params.use_vqf)
             {
                 ImGui::InputDouble("VQF tauAcc [s]", &params.vqf_tauAcc, 0.0, 0.0, "%.3f");

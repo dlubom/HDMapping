@@ -227,6 +227,13 @@ struct LidarOdometryParams
     int imu_preintegration_method = 6; // 0=euler_body, 1=trapezoidal_body, 2=euler_gravity, 3=trapezoidal_gravity, 4=kalman, 5=euler_ahrs,
                                        // 6=trapezoidal_ahrs, 7=kalman_ahrs
 
+    // IMU gravity constraint: every node of the optimization window observes the gravity axis measured by the AHRS,
+    // which keeps the trajectory level without levelling the scanner. Off: the AHRS gives orientation increments only.
+    bool use_imu_gravity_constraint = false;
+    double imu_gravity_constraint_1_sigma_deg = 0.3;
+    // runtime: the AHRS gravity axis in map coordinates, set when the odometry starts (z unless the start pose m_g was edited)
+    Eigen::Vector3d imu_gravity_axis_in_map = Eigen::Vector3d::UnitZ();
+
     // ablation study
     bool ablation_study_use_planarity = false;
     bool ablation_study_use_norm = false;
@@ -413,7 +420,10 @@ void optimize_lidar_odometry(
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
     const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor);
+    const std::vector<double>& table_buckets_nv_outdoor,
+    const Eigen::Vector3d& imu_gravity_axis_in_map,
+    const std::vector<Eigen::Vector3d>& imu_gravity_axis,
+    double imu_gravity_weight);
 
 void optimize_sf2(
     std::vector<Point3Di>& intermediate_points,
