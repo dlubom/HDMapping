@@ -17,6 +17,7 @@ add_executable(lidar_odometry_step_1_tests
     test_mlvx_calib.cpp
     test_lidar_gaps.cpp
     test_imu_gravity_constraint.cpp
+    test_skipped_window_rotation.cpp
     ../lidar_odometry_utils.cpp
 )
 

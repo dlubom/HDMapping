@@ -1043,6 +1043,11 @@ void settings_gui()
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Uncertainty of the measured gravity direction per node. Smaller pulls harder towards level.");
             }
+            ImGui::Checkbox("Carry IMU rotation over skipped windows", &params.carry_imu_rotation_over_skipped_windows);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "A window with too few points is skipped together with its IMU samples. On: the rotation the IMU "
+                    "measured meanwhile is applied to the next window, so the trajectory keeps its orientation.");
             if (params.use_vqf)
             {
                 ImGui::InputDouble("VQF tauAcc [s]", &params.vqf_tauAcc, 0.0, 0.0, "%.3f");
