@@ -1,4 +1,5 @@
 #include "hdmapping_profiler.hpp"
+#include "imu_gravity_constraint.h"
 #include "lidar_odometry_utils.h"
 #include "points_global_spill.h"
 #include "run_report.h"
@@ -1092,7 +1093,10 @@ void optimize_lidar_odometry(
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
     const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor)
+    const std::vector<double>& table_buckets_nv_outdoor,
+    const Eigen::Vector3d& imu_gravity_axis_in_map,
+    const std::vector<Eigen::Vector3d>& imu_gravity_axis,
+    double imu_gravity_weight)
 {
     HDMAP_ZONE_SCOPE("optimize_lidar_odometry");
     HDMAP_ZONE_BEGIN(pre_hessian, "pre_hessian");
@@ -1400,6 +1404,23 @@ void optimize_lidar_odometry(
     tripletListP.clear();
     tripletListB.clear();
 
+    // IMU gravity constraint: every node but the first, which the prior above holds, observes the AHRS gravity axis
+    if (imu_gravity_weight > 0.0 && imu_gravity_axis.size() == poses.size())
+    {
+        for (size_t i = 1; i < poses.size(); i++)
+        {
+            Eigen::Matrix3d AtPAgravity = Eigen::Matrix3d::Zero();
+            Eigen::Vector3d AtPBgravity = Eigen::Vector3d::Zero();
+            if (!add_imu_gravity_observation(
+                    poses[i], imu_gravity_axis_in_map, imu_gravity_axis[i], imu_gravity_weight, AtPAgravity, AtPBgravity))
+                continue;
+
+            const int c = static_cast<int>(i) * 6 + 3;
+            AtPAndt.block<3, 3>(c, c) += AtPAgravity;
+            AtPBndt.block<3, 1>(c, 0) += AtPBgravity;
+        }
+    }
+
     AtPA += AtPAndt.sparseView();
     AtPB += AtPBndt.sparseView();
 
@@ -1597,6 +1618,10 @@ bool initialize_lidar_odometry(
             worker_data[0].intermediate_trajectory[k] = m_last;
         }
         worker_data[0].intermediate_trajectory_motion_model = worker_data[0].intermediate_trajectory;
+
+        // the map starts at m_g, which may have been edited (gizmo, align to reference) since the AHRS set it
+        if (!worker_data[0].imu_gravity_axis.empty())
+            params.imu_gravity_axis_in_map = (params.m_g.linear() * worker_data[0].imu_gravity_axis[0]).normalized();
 
         auto pp = params.initial_points;
         for (int i = 0; i < pp.size(); i++)
@@ -2161,6 +2186,11 @@ bool process_worker_step_lidar_odometry_core(
         }
     };
 
+    const double imu_gravity_sigma_rad = params.imu_gravity_constraint_1_sigma_deg * DEG_TO_RAD;
+    const double imu_gravity_weight = params.use_imu_gravity_constraint && !params.lidar_only_odometry && imu_gravity_sigma_rad > 0.0
+        ? 1.0 / (imu_gravity_sigma_rad * imu_gravity_sigma_rad)
+        : 0.0;
+
     for (int iter = 0; iter < params.nr_iter; iter++)
     {
         // the bucket maps are only modified between chunks (update_rgd after the optimization, on this thread), so the
@@ -2200,7 +2230,10 @@ bool process_worker_step_lidar_odometry_core(
             delta,
             params.convergence_delta_threshold_outer_rgd,
             table_buckets_nv_indoor,
-            table_buckets_nv_outdoor);
+            table_buckets_nv_outdoor,
+            params.imu_gravity_axis_in_map,
+            worker_data.imu_gravity_axis,
+            imu_gravity_weight);
         if (delta < params.convergence_delta_threshold)
         {
             // spdlog::info("finished at iteration {}/{}", iter + 1, params.nr_iter);

@@ -766,6 +766,7 @@ bool compute_step_1(
         wd.intermediate_trajectory_timestamps.reserve(threshold);
         wd.imu_om_fi_ka.reserve(threshold);
         wd.raw_imu_data.reserve(threshold);
+        wd.imu_gravity_axis.reserve(threshold);
 
         const size_t start_idx = i * threshold;
         const size_t end_idx = (i + 1) * threshold;
@@ -781,6 +782,8 @@ bool compute_step_1(
             wd.imu_om_fi_ka.emplace_back(tb.om, tb.fi, tb.ka);
 
             wd.raw_imu_data.emplace_back(raw_imu_data[idx]);
+            // from the AHRS matrix, not from tb: the angles lose accuracy near fi = +-90 deg
+            wd.imu_gravity_axis.emplace_back(poses[idx].linear().row(2).transpose().normalized());
         }
 
         std::vector<Point3Di> points;
