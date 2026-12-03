@@ -392,6 +392,10 @@ struct LidarGap
 //! @return gaps longer than min_gap_s between consecutive points, in time order
 std::vector<LidarGap> find_lidar_gaps(const std::vector<Point3Di>& points, double min_gap_s);
 
+//! Length of the trajectory as step 1 reports it: the sum of the distances between the first nodes of consecutive
+//! windows, in metres. Windows without nodes are skipped.
+double trajectory_length(const std::vector<WorkerData>& worker_data);
+
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 
 fs::path get_next_result_path(const std::string& working_directory);

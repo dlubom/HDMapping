@@ -4,7 +4,7 @@ project(lidar_odometry_step_1_tests)
 
 # Unit tests for lidar_odometry_utils.h/.cpp: the MLvxCalib namespace, which
 # parses Livox extrinsic/IMU calibration files (.json/.mjc and .sn), and
-# find_lidar_gaps(). Compiles
+# find_lidar_gaps() and trajectory_length(). Compiles
 # the real lidar_odometry_utils.cpp (no GUI code path, WITH_GUI left
 # undefined) instead of the whole lidar_odometry_step_1 app, so the include
 # dirs/link libraries below are the subset that TU actually needs: laszip and
@@ -16,6 +16,7 @@ project(lidar_odometry_step_1_tests)
 add_executable(lidar_odometry_step_1_tests
     test_mlvx_calib.cpp
     test_lidar_gaps.cpp
+    test_trajectory_length.cpp
     test_imu_gravity_constraint.cpp
     test_skipped_window_rotation.cpp
     test_revisit_slip_correction.cpp
