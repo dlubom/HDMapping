@@ -254,20 +254,20 @@ TEST_CASE("revisit slip: acceptance")
         return std::vector<int>(blocks, state);
     };
 
-    const revisit_slip::Acceptance clear = revisit_slip::accept(segment(0.9, 0.3), at(110));
+    const revisit_slip::Acceptance clear = revisit_slip::accept(segment(0.9, 0.3), at(110), 0.0);
     CHECK(clear.accepted);
     CHECK(clear.fit == doctest::Approx(0.9));
     CHECK(clear.gain == doctest::Approx(0.6));
     CHECK(clear.degenerate_blocks == 4);
     CHECK(clear.contrast == doctest::Approx(0.8));
 
-    CHECK_FALSE(revisit_slip::accept(segment(0.9, 0.85), at(110)).accepted); // hardly better than the odometry pose
-    CHECK(revisit_slip::accept(segment(0.45, 0.1), at(110)).accepted); // a modest fit will do when the gain is clear
-    CHECK_FALSE(revisit_slip::accept(segment(0.35, 0.1), at(110)).accepted); // poor fit even at the best place
-    CHECK_FALSE(revisit_slip::accept(segment(0.9, 0.3, 3), at(110, 6)).accepted); // too short a stretch without support
-    CHECK(revisit_slip::accept(segment(0.9, 0.3, 4, 0), at(110, 4)).accepted); // a recording may end inside the stretch
-    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(92, 0.9, 0.1), 0.3) }, at(92)).accepted); // 0.2 m only
-    CHECK_FALSE(revisit_slip::accept({}, {}).accepted);
+    CHECK_FALSE(revisit_slip::accept(segment(0.9, 0.85), at(110), 0.0).accepted); // hardly better than the odometry pose
+    CHECK(revisit_slip::accept(segment(0.45, 0.1), at(110), 0.0).accepted); // a modest fit will do when the gain is clear
+    CHECK_FALSE(revisit_slip::accept(segment(0.35, 0.1), at(110), 0.0).accepted); // poor fit even at the best place
+    CHECK_FALSE(revisit_slip::accept(segment(0.9, 0.3, 3), at(110, 6), 0.0).accepted); // too short a stretch without support
+    CHECK(revisit_slip::accept(segment(0.9, 0.3, 4, 0), at(110, 4), 0.0).accepted); // a recording may end inside the stretch
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(92, 0.9, 0.1), 0.3) }, at(92), 0.0).accepted); // 0.2 m only
+    CHECK_FALSE(revisit_slip::accept({}, {}, 0.0).accepted);
 }
 
 TEST_CASE("revisit slip: an offset must be pinned from the far side")
@@ -278,29 +278,49 @@ TEST_CASE("revisit slip: an offset must be pinned from the far side")
     std::fill(backward.begin(), backward.begin() + 71, 0.9);
     const std::vector<int> at_110(7, 110), at_70(7, 70);
 
-    const revisit_slip::Acceptance pulled = revisit_slip::accept({ 7, tracked(true, forward, 0.3) }, at_110);
+    const revisit_slip::Acceptance pulled = revisit_slip::accept({ 7, tracked(true, forward, 0.3) }, at_110, 0.0);
     CHECK_FALSE(pulled.accepted);
     CHECK(pulled.contrast == doctest::Approx(0.0));
-    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, backward, 0.3) }, at_70).accepted);
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, backward, 0.3) }, at_70, 0.0).accepted);
 
     // a plateau toward zero does not matter: the far side is what pins the offset
-    CHECK(revisit_slip::accept({ 7, tracked(true, backward, 0.3) }, at_110).contrast == doctest::Approx(0.0));
+    CHECK(revisit_slip::accept({ 7, tracked(true, backward, 0.3) }, at_110, 0.0).contrast == doctest::Approx(0.0));
     std::vector<double> near_side(revisit_slip::kOffsetStates, 0.1);
     std::fill(near_side.begin() + 90, near_side.begin() + 111, 0.9);
-    CHECK(revisit_slip::accept({ 7, tracked(true, near_side, 0.3) }, at_110).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, near_side, 0.3) }, at_110, 0.0).accepted);
 
     // a peak narrower than 1 m is enough, one 1 m wide is not
     std::vector<double> narrow(revisit_slip::kOffsetStates, 0.1), wide(revisit_slip::kOffsetStates, 0.1);
     std::fill(narrow.begin() + 110, narrow.begin() + 120, 0.9);
     std::fill(wide.begin() + 110, wide.begin() + 121, 0.9);
-    CHECK(revisit_slip::accept({ 7, tracked(true, narrow, 0.3) }, at_110).accepted);
-    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, wide, 0.3) }, at_110).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, narrow, 0.3) }, at_110, 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, wide, 0.3) }, at_110, 0.0).accepted);
 
     // closer than 1 m to the end of the offset range the far side cannot be checked
-    CHECK(revisit_slip::accept({ 7, tracked(true, peak(10, 0.9, 0.1), 0.3) }, std::vector<int>(7, 10)).accepted);
-    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(9, 0.9, 0.1), 0.3) }, std::vector<int>(7, 9)).accepted);
-    CHECK(revisit_slip::accept({ 7, tracked(true, peak(170, 0.9, 0.1), 0.3) }, std::vector<int>(7, 170)).accepted);
-    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(171, 0.9, 0.1), 0.3) }, std::vector<int>(7, 171)).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, peak(10, 0.9, 0.1), 0.3) }, std::vector<int>(7, 10), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(9, 0.9, 0.1), 0.3) }, std::vector<int>(7, 9), 0.0).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, peak(170, 0.9, 0.1), 0.3) }, std::vector<int>(7, 170), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(171, 0.9, 0.1), 0.3) }, std::vector<int>(7, 171), 0.0).accepted);
+}
+
+TEST_CASE("revisit slip: a correction that only undoes the advance of the odometry is not accepted")
+{
+    const std::vector<revisit_slip::TrackedBlock> blocks(7, tracked(true, peak(110, 0.9, 0.1), 0.3)); // offset +2 m
+    const std::vector<int> states(7, 110);
+
+    const revisit_slip::Acceptance behind = revisit_slip::accept(blocks, states, 3.0); // the odometry fell behind
+    CHECK(behind.accepted);
+    CHECK(behind.net_advance == doctest::Approx(5.0));
+
+    const revisit_slip::Acceptance back = revisit_slip::accept(blocks, states, -2.0); // back where the segment opened
+    CHECK_FALSE(back.accepted);
+    CHECK(back.net_advance == doctest::Approx(0.0));
+
+    // at least half of the offset must remain as motion along the axis, either way
+    CHECK(revisit_slip::accept(blocks, states, -0.9).accepted);
+    CHECK_FALSE(revisit_slip::accept(blocks, states, -1.1).accepted);
+    CHECK_FALSE(revisit_slip::accept(blocks, states, -2.9).accepted);
+    CHECK(revisit_slip::accept(blocks, states, -3.1).accepted);
 }
 
 TEST_CASE("revisit slip: correction is interpolated between blocks")
@@ -360,6 +380,19 @@ namespace
 
     constexpr double kSlip = 5.4;
 
+    // What a scanner at true_s along the axis of the scene sees within 5 m, placed where the odometry reports it.
+    revisit_slip::Block shaft_block(const Cloud& scene, double true_s, double reported_s, double time)
+    {
+        revisit_slip::Block block;
+        block.origin = reported_s * kAxis;
+        block.time = time;
+        const Eigen::Vector3d true_position = true_s * kAxis;
+        for (const Eigen::Vector3d& p : scene)
+            if ((p - true_position).norm() < 5.0)
+                block.points.push_back(p - true_position + block.origin);
+        return block;
+    }
+
     // Down from the upper chamber to the lower one (blocks 0-18) and back up (19-36), 1 m per block. On the way back the
     // reported position advances only 0.1 m per block while the scanner is between s = 2 and s = 8: it falls kSlip behind.
     const std::vector<revisit_slip::Block>& shaft_blocks()
@@ -379,14 +412,7 @@ namespace
             {
                 if (k > 0)
                     reported_s += k > 18 && true_s[k] > 2.0 && true_s[k] <= 8.0 ? 0.1 : true_s[k] - true_s[k - 1];
-                revisit_slip::Block block;
-                block.origin = reported_s * kAxis;
-                block.time = static_cast<double>(k);
-                const Eigen::Vector3d true_position = true_s[k] * kAxis;
-                for (const Eigen::Vector3d& p : scene)
-                    if ((p - true_position).norm() < 5.0)
-                        block.points.push_back(p - true_position + block.origin);
-                result.push_back(std::move(block));
+                result.push_back(shaft_block(scene, true_s[k], reported_s, static_cast<double>(k)));
             }
             return result;
         }();
@@ -415,12 +441,46 @@ TEST_CASE("revisit slip: slip on the way back through a shaft is corrected")
     CHECK(std::abs(applied[0].axis.dot(kAxis)) > 0.98);
     CHECK((applied[0].final_offset * applied[0].axis - kSlip * kAxis).norm() <= 0.3);
     CHECK(applied[0].degenerate_blocks >= revisit_slip::kAcceptMinDegenerateBlocks);
+    const Eigen::Vector3d reported = shaft_blocks()[applied[0].last_block].origin - shaft_blocks()[applied[0].first_block].origin;
+    CHECK(applied[0].advance == doctest::Approx(reported.dot(applied[0].axis)));
+    CHECK(applied[0].advance > 1.0);
 
     REQUIRE(correction.corrections().size() == 37);
     for (int k = 0; k <= 24; k++)
         CHECK(correction.corrections()[k].isZero());
     CHECK((correction.corrections()[36] - kSlip * kAxis).norm() <= 0.3);
     CHECK(correction.corrections()[33] == correction.corrections()[36]);
+}
+
+TEST_CASE("revisit slip: a correction back to where the segment opened is left alone")
+{
+    // Down the shaft and up again to s = 5, where the segment opens. The scans then go on to s = 7 and come back to
+    // s = 4, but the reported position keeps climbing for two more blocks. The fit asks to take nearly all of the reported
+    // advance back; a scan pulled back to the old map looks the same, so the trajectory is left as it is.
+    const Cloud scene = shaft_scene();
+    revisit_slip::RevisitSlipCorrection correction;
+    int k = 0;
+    for (int s = 16; s >= -2; s--)
+        correction.add_block(shaft_block(scene, s, s, k++));
+    for (int s = -1; s <= 4; s++)
+        correction.add_block(shaft_block(scene, s, s, k++));
+    const double true_s[] = { 5.0, 6.0, 7.0, 6.0, 5.0, 4.0, 4.0, 4.0 };
+    const double reported_s[] = { 5.0, 6.0, 7.0, 8.0, 9.0, 8.0, 8.0, 8.0 };
+    for (int i = 0; i < 8; i++)
+        correction.add_block(shaft_block(scene, true_s[i], reported_s[i], k++));
+    correction.finish();
+
+    REQUIRE_FALSE(correction.segments().empty());
+    const revisit_slip::Segment& last = correction.segments().back();
+    CHECK(last.final_offset == doctest::Approx(-4.0).epsilon(0.08));
+    CHECK(last.advance == doctest::Approx(3.0).epsilon(0.05));
+    CHECK(last.fit >= revisit_slip::kAcceptFit);
+    CHECK(last.gain >= revisit_slip::kAcceptGain);
+    CHECK(last.contrast >= revisit_slip::kAcceptContrast);
+    CHECK(last.degenerate_blocks >= revisit_slip::kAcceptMinDegenerateBlocks);
+    CHECK_FALSE(last.applied);
+    for (const Eigen::Vector3d& c : correction.corrections())
+        CHECK(c.isZero());
 }
 
 TEST_CASE("revisit slip: a first pass is left alone")

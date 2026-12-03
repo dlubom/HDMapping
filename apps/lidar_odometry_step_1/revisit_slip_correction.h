@@ -34,6 +34,7 @@ namespace revisit_slip
     inline constexpr int kAcceptMinDegenerateBlocks = 4; // shorter stretches without support gave false corrections
     inline constexpr double kAcceptContrast = 0.15; // drop of the fit further from zero offset
     inline constexpr int kContrastNearStates = 10, kContrastFarStates = 30; // looked for 1 m to 3 m further
+    inline constexpr double kAcceptNetAdvance = 0.5; // share of the offset that must remain as motion along the axis
     inline constexpr double kRevisitFit = 0.5; // share of a block's points already in the map that makes it a revisit
     inline constexpr int kMapDelayBlocks = 4; // a block enters the map this many blocks later
     inline constexpr int kCalmBlocksToClose = 3; // constrained blocks in a row that end a segment
@@ -102,14 +103,17 @@ namespace revisit_slip
         double gain = 0.0; //!< mean improvement over the odometry pose
         int degenerate_blocks = 0; //!< blocks of the segment without support along the axis
         double contrast = 0.0; //!< mean drop of the fit further from zero offset
+        double net_advance = 0.0; //!< motion along the axis inside the segment once the offset is applied, [m]
         bool accepted = false;
     };
 
     //! Decides whether the offsets of a segment may be applied: the fit and the gain of its last kAcceptBlocks blocks, the
     //! final offset and the number of blocks without support along the axis must all be large enough. The fit must also
     //! drop further from zero offset: a scan that has left the map fits a uniform stretch of it at any offset that
-    //! pulls it back far enough, and that pins nothing.
-    Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states);
+    //! pulls it back far enough, and that pins nothing. advance is how far the odometry moved along the axis from the
+    //! first block to the last: an offset that takes most of it back would leave the scanner where the segment opened,
+    //! which is also what a scan pulled back to the old map looks like.
+    Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states, double advance);
 
     //! About five seconds of scanning.
     struct Block
@@ -126,6 +130,7 @@ namespace revisit_slip
         int last_block = 0;
         Eigen::Vector3d axis = Eigen::Vector3d::Zero();
         double final_offset = 0.0; //!< slip along the axis at the end of the segment, [m]
+        double advance = 0.0; //!< motion of the odometry along the axis from the first block to the last, [m]
         double fit = 0.0; //!< see Acceptance
         double gain = 0.0;
         int degenerate_blocks = 0;
@@ -179,6 +184,8 @@ namespace revisit_slip
 
         bool segment_open = false;
         int segment_first_block = 0;
+        Eigen::Vector3d segment_first_origin = Eigen::Vector3d::Zero(); // of the first and the last block so far
+        Eigen::Vector3d segment_last_origin = Eigen::Vector3d::Zero();
         Eigen::Vector3d axis_sum = Eigen::Vector3d::Zero(); // of the degenerate blocks of the open segment
         int calm_blocks = 0;
         std::vector<TrackedBlock> tracked;

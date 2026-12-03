@@ -148,7 +148,7 @@ namespace revisit_slip
         return states;
     }
 
-    Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states)
+    Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states, double advance)
     {
         Acceptance result;
         if (blocks.empty() || blocks.size() != states.size())
@@ -181,8 +181,11 @@ namespace revisit_slip
         }
         result.contrast = far_side_seen ? result.contrast / (blocks.size() - first) : 0.0;
 
+        const double offset = offset_of_state(states.back());
+        result.net_advance = advance + offset;
         result.accepted = result.fit >= kAcceptFit && result.gain >= kAcceptGain && result.contrast >= kAcceptContrast &&
-            std::abs(offset_of_state(states.back())) >= kAcceptMinOffset && result.degenerate_blocks >= kAcceptMinDegenerateBlocks;
+            std::abs(offset) >= kAcceptMinOffset && result.degenerate_blocks >= kAcceptMinDegenerateBlocks &&
+            std::abs(result.net_advance) >= kAcceptNetAdvance * std::abs(offset);
         return result;
     }
 
@@ -218,6 +221,7 @@ namespace revisit_slip
         {
             segment_open = true;
             segment_first_block = k;
+            segment_first_origin = block.origin;
             axis_sum.setZero();
             calm_blocks = 0;
             tracked.clear();
@@ -234,6 +238,7 @@ namespace revisit_slip
             else
                 calm_blocks++;
             tracked.push_back({ weak.degenerate(), fit_at_slam, fit_profile(map, sample, correction, axis_sum.normalized()) });
+            segment_last_origin = block.origin;
             if (calm_blocks >= kCalmBlocksToClose)
                 close_segment();
         }
@@ -249,11 +254,12 @@ namespace revisit_slip
     void RevisitSlipCorrection::close_segment()
     {
         const std::vector<int> states = track_offsets(tracked);
-        const Acceptance acceptance = accept(tracked, states);
         Segment segment;
         segment.first_block = segment_first_block;
         segment.last_block = segment_first_block + static_cast<int>(tracked.size()) - 1;
         segment.axis = axis_sum.normalized();
+        segment.advance = (segment_last_origin - segment_first_origin).dot(segment.axis);
+        const Acceptance acceptance = accept(tracked, states, segment.advance);
         segment.final_offset = offset_of_state(states.back());
         segment.fit = acceptance.fit;
         segment.gain = acceptance.gain;
@@ -375,7 +381,7 @@ namespace revisit_slip
             applied += segment.applied;
             spdlog::info(
                 "revisit slip correction: blocks {}-{} (time {:.1f}-{:.1f}), axis ({:.2f} {:.2f} {:.2f}), offset {:+.2f} m, fit {:.2f}, "
-                "gain {:+.2f}, {} degenerate blocks, contrast {:+.2f}: {}",
+                "gain {:+.2f}, {} degenerate blocks, contrast {:+.2f}, advance {:+.2f} m: {}",
                 segment.first_block,
                 segment.last_block,
                 correction.times()[segment.first_block],
@@ -388,6 +394,7 @@ namespace revisit_slip
                 segment.gain,
                 segment.degenerate_blocks,
                 segment.contrast,
+                segment.advance,
                 segment.applied ? "applied" : "left as is");
         }
         if (applied > 0)
