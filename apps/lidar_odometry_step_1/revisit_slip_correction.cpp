@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace revisit_slip
 {
@@ -18,6 +19,11 @@ namespace revisit_slip
                 return (static_cast<uint64_t>(static_cast<int64_t>(std::floor(v / size)) + (int64_t{ 1 } << 20))) & 0x1FFFFF;
             };
             return (index(p.x()) << 42) | (index(p.y()) << 21) | index(p.z());
+        }
+
+        bool has_full_profile(const TrackedBlock& block)
+        {
+            return block.profile.size() == static_cast<size_t>(kOffsetStates);
         }
     } // namespace
 
@@ -112,7 +118,7 @@ namespace revisit_slip
 
     std::vector<int> track_offsets(const std::vector<TrackedBlock>& blocks)
     {
-        if (blocks.empty())
+        if (blocks.empty() || !std::all_of(blocks.begin(), blocks.end(), has_full_profile))
             return {};
         constexpr double kForbidden = 1e9;
         std::vector<double> cost(kOffsetStates, kForbidden);
@@ -151,7 +157,12 @@ namespace revisit_slip
     Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states, double advance)
     {
         Acceptance result;
-        if (blocks.empty() || blocks.size() != states.size())
+        const auto is_state = [](int state)
+        {
+            return state >= 0 && state < kOffsetStates;
+        };
+        if (blocks.empty() || blocks.size() != states.size() || !std::all_of(blocks.begin(), blocks.end(), has_full_profile) ||
+            !std::all_of(states.begin(), states.end(), is_state))
             return result;
         for (const TrackedBlock& block : blocks)
             result.degenerate_blocks += block.degenerate;
@@ -298,16 +309,25 @@ namespace revisit_slip
     void apply_corrections(
         std::vector<WorkerData>& worker_data, const std::vector<double>& block_times, const std::vector<Eigen::Vector3d>& block_corrections)
     {
+        // of the node before; the correction of the first block until a node has a timestamp
+        Eigen::Vector3d correction = interpolate_correction(block_times, block_corrections, std::numeric_limits<double>::lowest());
         for (WorkerData& wd : worker_data)
         {
             const auto& timestamps = wd.intermediate_trajectory_timestamps;
-            if (timestamps.empty())
-                continue;
             const bool per_node = timestamps.size() == wd.intermediate_trajectory.size();
             for (size_t k = 0; k < wd.intermediate_trajectory.size(); k++)
-                wd.intermediate_trajectory[k].translation() +=
-                    interpolate_correction(block_times, block_corrections, timestamps[per_node ? k : 0].first);
+            {
+                if (!timestamps.empty())
+                    correction = interpolate_correction(block_times, block_corrections, timestamps[per_node ? k : 0].first);
+                wd.intermediate_trajectory[k].translation() += correction;
+            }
         }
+    }
+
+    bool in_range(const Eigen::Vector3d& point)
+    {
+        const double range = point.norm(); // not a number when a coordinate is not
+        return range >= kMinRange && range <= kMaxRange;
     }
 
     int windows_per_block(int threshold_nr_poses)
@@ -362,9 +382,7 @@ namespace revisit_slip
                 }
                 for (const Point3Di& p : points)
                 {
-                    const double range = p.point.norm();
-                    if (range < kMinRange || range > kMaxRange || p.index_pose < 0 ||
-                        p.index_pose >= static_cast<int>(wd.intermediate_trajectory.size()))
+                    if (!in_range(p.point) || p.index_pose < 0 || p.index_pose >= static_cast<int>(wd.intermediate_trajectory.size()))
                         continue;
                     block.points.push_back(wd.intermediate_trajectory[p.index_pose] * p.point);
                 }

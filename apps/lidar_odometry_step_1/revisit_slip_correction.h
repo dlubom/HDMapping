@@ -25,12 +25,12 @@ namespace revisit_slip
     inline constexpr int kOffsetStates = 181; // offsets from -9 m to +9 m
     inline constexpr int kZeroState = 90;
     inline constexpr double kLateralRange = 0.6, kLateralStep = 0.2; // [m] across the axis
-    inline constexpr int kProfileSample = 2000;
+    inline constexpr size_t kProfileSample = 2000;
     inline constexpr double kFitScale = 0.05; // fit difference that costs as much as one unit of slip
     inline constexpr double kSlipScaleDegenerate = 1.0, kSlipScaleConstrained = 0.1; // [m] of offset change per cost unit
     inline constexpr int kMaxStepStates = 20; // the offset changes by at most 2 m per block
     inline constexpr double kAcceptFit = 0.4, kAcceptGain = 0.15, kAcceptMinOffset = 0.3;
-    inline constexpr int kAcceptBlocks = 3;
+    inline constexpr size_t kAcceptBlocks = 3;
     inline constexpr int kAcceptMinDegenerateBlocks = 4; // shorter stretches without support gave false corrections
     inline constexpr double kAcceptContrast = 0.15; // drop of the fit further from zero offset
     inline constexpr int kContrastNearStates = 10, kContrastFarStates = 30; // looked for 1 m to 3 m further
@@ -77,7 +77,7 @@ namespace revisit_slip
         ankerl::unordered_dense::set<uint64_t> voxels;
     };
 
-    //! At most kProfileSample points of a cloud, evenly spaced by index.
+    //! Every n-th point of a cloud, n = size / kProfileSample rounded down, and at most kProfileSample of them.
     std::vector<Eigen::Vector3d> profile_sample(const std::vector<Eigen::Vector3d>& points);
 
     //! fit() of the sample, moved by shift, for every offset state along axis; each value is the best over small shifts
@@ -94,7 +94,7 @@ namespace revisit_slip
     };
 
     //! Offset state of every block: the cheapest path through the profiles, starting at zero offset. The offset changes
-    //! cheaply in degenerate blocks and hardly at all in the others.
+    //! cheaply in degenerate blocks and hardly at all in the others. Empty when a profile has not kOffsetStates values.
     std::vector<int> track_offsets(const std::vector<TrackedBlock>& blocks);
 
     struct Acceptance
@@ -195,11 +195,15 @@ namespace revisit_slip
     Eigen::Vector3d interpolate_correction(
         const std::vector<double>& block_times, const std::vector<Eigen::Vector3d>& block_corrections, double time);
 
-    //! Moves every trajectory node by the correction at its timestamp; rotations stay.
+    //! Moves every trajectory node by the correction at its timestamp; rotations stay. A window without timestamps moves
+    //! with the node before it.
     void apply_corrections(
         std::vector<WorkerData>& worker_data,
         const std::vector<double>& block_times,
         const std::vector<Eigen::Vector3d>& block_corrections);
+
+    //! Whether a point in the scanner frame is used: finite and kMinRange to kMaxRange from the scanner.
+    bool in_range(const Eigen::Vector3d& point);
 
     //! Number of step 1 windows in a block, for windows of threshold_nr_poses nodes at the 200 Hz IMU rate.
     int windows_per_block(int threshold_nr_poses);

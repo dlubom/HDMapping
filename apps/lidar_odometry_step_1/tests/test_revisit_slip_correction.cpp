@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <string>
 
 namespace
@@ -240,6 +241,20 @@ TEST_CASE("revisit slip: offset moves at most 2 m per block")
     CHECK(revisit_slip::track_offsets({}).empty());
 }
 
+TEST_CASE("revisit slip: a profile of the wrong length is neither tracked nor accepted")
+{
+    const std::vector<double> too_short(revisit_slip::kOffsetStates - 1, 0.5);
+    CHECK(revisit_slip::track_offsets({ tracked(true, peak(90)), tracked(true, too_short) }).empty());
+    CHECK(revisit_slip::track_offsets({ tracked(true, {}) }).empty());
+
+    std::vector<revisit_slip::TrackedBlock> blocks(7, tracked(true, peak(110, 0.9, 0.1), 0.3));
+    REQUIRE(revisit_slip::accept(blocks, std::vector<int>(7, 110), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept(blocks, std::vector<int>(7, revisit_slip::kOffsetStates), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept(blocks, std::vector<int>(7, -1), 0.0).accepted);
+    blocks[1].profile.resize(100);
+    CHECK_FALSE(revisit_slip::accept(blocks, std::vector<int>(7, 110), 0.0).accepted);
+}
+
 TEST_CASE("revisit slip: acceptance")
 {
     // blocks without support along the axis first, then constrained ones, all with a peak of top at +2 m
@@ -268,6 +283,13 @@ TEST_CASE("revisit slip: acceptance")
     CHECK(revisit_slip::accept(segment(0.9, 0.3, 4, 0), at(110, 4), 0.0).accepted); // a recording may end inside the stretch
     CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(92, 0.9, 0.1), 0.3) }, at(92), 0.0).accepted); // 0.2 m only
     CHECK_FALSE(revisit_slip::accept({}, {}, 0.0).accepted);
+
+    // the limits themselves: a gain of 0.15 and an offset of 0.3 m
+    CHECK(revisit_slip::accept(segment(0.9, 0.74), at(110), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept(segment(0.9, 0.76), at(110), 0.0).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, peak(93, 0.9, 0.1), 0.3) }, at(93), 0.0).accepted);
+    CHECK(revisit_slip::accept({ 7, tracked(true, peak(87, 0.9, 0.1), 0.3) }, at(87), 0.0).accepted);
+    CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(88, 0.9, 0.1), 0.3) }, at(88), 0.0).accepted);
 }
 
 TEST_CASE("revisit slip: an offset must be pinned from the far side")
@@ -355,11 +377,32 @@ TEST_CASE("revisit slip: corrections move positions only")
         CHECK(node.translation().isApprox(pose.translation() + expected[i] * Eigen::Vector3d::UnitX()));
         CHECK(node.linear() == pose.linear());
     }
+}
 
-    std::vector<WorkerData> untouched(1);
-    untouched[0].intermediate_trajectory = { pose };
-    revisit_slip::apply_corrections(untouched, { 10.0 }, { Eigen::Vector3d::UnitX() }); // no timestamps: left alone
-    CHECK(untouched[0].intermediate_trajectory[0].matrix() == pose.matrix());
+TEST_CASE("revisit slip: a window without timestamps moves with the node before it")
+{
+    Eigen::Affine3d pose = Eigen::Affine3d::Identity();
+    pose.translation() = Eigen::Vector3d(4.0, 5.0, 6.0);
+    std::vector<WorkerData> worker_data(4);
+    for (WorkerData& wd : worker_data)
+        wd.intermediate_trajectory = { pose, pose };
+    worker_data[1].intermediate_trajectory_timestamps = { { 12.0, 0.0 }, { 18.0, 0.0 } };
+    worker_data[3].intermediate_trajectory_timestamps = { { 22.0, 0.0 }, { 35.0, 0.0 } };
+
+    revisit_slip::apply_corrections(
+        worker_data, { 10.0, 20.0, 30.0 }, { 0.5 * Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitX() });
+
+    // the first window has no node before it: it takes the correction of the first block
+    const double expected[] = { 0.5, 0.5, 0.6, 0.9, 0.9, 0.9, 1.0, 1.0 };
+    for (int i = 0; i < 8; i++)
+        CHECK(
+            worker_data[i / 2].intermediate_trajectory[i % 2].translation().isApprox(
+                pose.translation() + expected[i] * Eigen::Vector3d::UnitX()));
+
+    std::vector<WorkerData> no_blocks(1);
+    no_blocks[0].intermediate_trajectory = { pose };
+    revisit_slip::apply_corrections(no_blocks, {}, {});
+    CHECK(no_blocks[0].intermediate_trajectory[0].matrix() == pose.matrix());
 }
 
 namespace
@@ -763,6 +806,23 @@ TEST_CASE("revisit slip: windows per block")
     CHECK(revisit_slip::windows_per_block(2000) == 1);
     CHECK(revisit_slip::windows_per_block(1) == 1000);
     CHECK(revisit_slip::windows_per_block(0) == 1);
+}
+
+TEST_CASE("revisit slip: points closer than 0.4 m or further than 6 m from the scanner are not used")
+{
+    CHECK_FALSE(revisit_slip::in_range(Eigen::Vector3d(0.39, 0.0, 0.0)));
+    CHECK(revisit_slip::in_range(Eigen::Vector3d(0.0, 0.41, 0.0)));
+    CHECK(revisit_slip::in_range(Eigen::Vector3d(0.0, 0.0, -5.99)));
+    CHECK_FALSE(revisit_slip::in_range(Eigen::Vector3d(3.5, 3.5, 3.5))); // 6.06 m
+    CHECK_FALSE(revisit_slip::in_range(kZero));
+}
+
+TEST_CASE("revisit slip: a point that is not finite is not used")
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_FALSE(revisit_slip::in_range(Eigen::Vector3d(nan, 1.0, 1.0)));
+    CHECK_FALSE(revisit_slip::in_range(Eigen::Vector3d(1.0, 1.0, nan)));
+    CHECK_FALSE(revisit_slip::in_range(Eigen::Vector3d(1.0, std::numeric_limits<double>::infinity(), 1.0)));
 }
 
 TEST_CASE("revisit slip: a room without revisit is left unchanged")
