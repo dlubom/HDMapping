@@ -234,6 +234,9 @@ struct LidarOdometryParams
     // Windows with too few points are skipped together with their IMU samples. On: the rotation the IMU measured over
     // the skipped windows turns the first node of the next window. Off: that rotation is lost.
     bool carry_imu_rotation_over_skipped_windows = false;
+    // After the odometry: where a shaft or narrow tunnel is passed again, moves the trajectory along its axis to where the
+    // scans fit the map from the first pass. The odometry cannot see motion along such an axis and falls behind.
+    bool use_revisit_slip_correction = false;
     // runtime: the AHRS gravity axis in map coordinates, set when the odometry starts (z unless the start pose m_g was edited)
     Eigen::Vector3d imu_gravity_axis_in_map = Eigen::Vector3d::UnitZ();
 

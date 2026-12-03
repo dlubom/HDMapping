@@ -23,6 +23,7 @@ set(SOURCES
   lidar_odometry.cpp lidar_odometry.h
   points_global_spill.h points_global_spill.cpp
   raw_cloud_loader.h raw_cloud_loader.cpp
+  revisit_slip_correction.h revisit_slip_correction.cpp
   toml_io.h toml_io.cpp
 )
 

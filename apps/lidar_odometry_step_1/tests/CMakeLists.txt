@@ -18,7 +18,9 @@ add_executable(lidar_odometry_step_1_tests
     test_lidar_gaps.cpp
     test_imu_gravity_constraint.cpp
     test_skipped_window_rotation.cpp
+    test_revisit_slip_correction.cpp
     ../lidar_odometry_utils.cpp
+    ../revisit_slip_correction.cpp
 )
 
 target_include_directories(lidar_odometry_step_1_tests PRIVATE
