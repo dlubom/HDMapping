@@ -8,6 +8,7 @@ on:
 
 jobs:
   clang-format:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
     runs-on: ubuntu-22.04
 
     steps:

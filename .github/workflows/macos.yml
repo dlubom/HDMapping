@@ -1,6 +1,7 @@
 name: Build on macOS
 run-name: >-
-  ${{ github.event_name == 'pull_request' && format('HDMapping PR #{0} @ {1}: {2}',
+  ${{ github.event_name == 'pull_request' && format('HDMapping PR {0}#{1} @ {2}: {3}',
+  github.event.action == 'edited' && github.event.changes.base.ref.from == null && 'metadata ' || '',
   github.event.number, github.base_ref, github.event.pull_request.title) || '' }}
 
 on:
@@ -14,6 +15,7 @@ env:
 
 jobs:
   build:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
     runs-on: macos-latest
 
     steps:
@@ -80,7 +82,7 @@ jobs:
   package-links:
     needs: build
     if: >-
-      always() && github.event_name == 'pull_request' &&
+      always() && needs.build.result != 'skipped' && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.id == github.event.repository.id &&
       github.actor != 'dependabot[bot]'
     permissions:

@@ -13,6 +13,19 @@ function matchesSourceBranch(run, pull) {
     run.head_branch === pull.head.ref;
 }
 
+async function findPackageBuild(github, repo, run) {
+  for (let attempt = run.run_attempt; attempt > 0; --attempt) {
+    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+      ...repo, run_id: run.id, attempt_number: attempt,
+    });
+    const builds = jobs.filter(job => job.name === 'build' || job.name.startsWith('build ('));
+    if (builds.length) return builds.find(job => job.conclusion !== 'success') ?? builds[0];
+
+    // Rerunning only the commenter reuses the build from the previous attempt.
+    if (!jobs.some(job => job.name === 'package-links / comment' && job.status !== 'queued')) break;
+  }
+}
+
 module.exports = async ({ github, context }) => {
   const { actions, issues, pulls } = github.rest;
   const repo = context.repo;
@@ -54,15 +67,7 @@ module.exports = async ({ github, context }) => {
 
     const runUrl = `${repositoryUrl}/actions/runs/${run.id}`;
     const platformLink = `[${platform}](${runUrl})`;
-    // The calling workflow is still running while its package-links job writes this row.
-    let build = run;
-    if (run.status === 'in_progress') {
-      const jobs = await github.paginate(actions.listJobsForWorkflowRunAttempt, {
-        ...repo, run_id: run.id, attempt_number: run.run_attempt,
-      });
-      const builds = jobs.filter(job => job.name === 'build' || job.name.startsWith('build ('));
-      build = builds.find(job => job.conclusion !== 'success') ?? builds[0] ?? run;
-    }
+    const build = await findPackageBuild(github, repo, run) ?? { status: run.status, conclusion: 'No build job found' };
     if (build.status !== 'completed' || build.conclusion !== 'success') {
       const state = build.status === 'completed' ? build.conclusion : build.status.replaceAll('_', ' ');
       return `| ${platformLink} | ${state} |`;

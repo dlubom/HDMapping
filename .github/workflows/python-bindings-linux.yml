@@ -11,6 +11,7 @@ env:
 
 jobs:
   build:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
     runs-on: ubuntu-24.04
     strategy:
       matrix:
