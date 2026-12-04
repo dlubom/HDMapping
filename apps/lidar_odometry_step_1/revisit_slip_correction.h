@@ -77,7 +77,7 @@ namespace revisit_slip
         ankerl::unordered_dense::set<uint64_t> voxels;
     };
 
-    //! Every n-th point of a cloud, n = size / kProfileSample rounded down, and at most kProfileSample of them.
+    //! At most kProfileSample points of a cloud, evenly spaced by index over the whole cloud.
     std::vector<Eigen::Vector3d> profile_sample(const std::vector<Eigen::Vector3d>& points);
 
     //! fit() of the sample, moved by shift, for every offset state along axis; each value is the best over small shifts

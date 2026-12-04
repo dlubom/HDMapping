@@ -181,6 +181,32 @@ TEST_CASE("revisit slip: sample keeps at most 2000 points")
 {
     CHECK(revisit_slip::profile_sample(Cloud(5001, kZero)).size() == 2000);
     CHECK(revisit_slip::profile_sample(Cloud(10, kZero)).size() == 10);
+    CHECK(revisit_slip::profile_sample(Cloud(2000, kZero)).size() == 2000);
+    CHECK(revisit_slip::profile_sample({}).empty());
+}
+
+TEST_CASE("revisit slip: sample is spread over the whole cloud")
+{
+    // x is the index of the point
+    for (const int size : { 2001, 3999, 5001, 123457 })
+    {
+        Cloud cloud;
+        for (int i = 0; i < size; i++)
+            cloud.push_back(Eigen::Vector3d(i, 0.0, 0.0));
+
+        const Cloud sample = revisit_slip::profile_sample(cloud);
+
+        REQUIRE(sample.size() == 2000);
+        const double spacing = size / 2000.0;
+        CHECK(sample.front().x() == 0.0);
+        CHECK(sample.back().x() >= size - 1 - spacing);
+        for (size_t i = 1; i < sample.size(); i++)
+        {
+            const double step = sample[i].x() - sample[i - 1].x();
+            if (step < std::floor(spacing) || step > std::ceil(spacing))
+                FAIL_CHECK("points " << sample[i - 1].x() << " and " << sample[i].x() << " of " << size);
+        }
+    }
 }
 
 namespace

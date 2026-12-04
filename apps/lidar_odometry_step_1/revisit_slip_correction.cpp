@@ -85,11 +85,12 @@ namespace revisit_slip
 
     std::vector<Eigen::Vector3d> profile_sample(const std::vector<Eigen::Vector3d>& points)
     {
-        const size_t stride = std::max<size_t>(points.size() / kProfileSample, 1);
+        if (points.size() <= kProfileSample)
+            return points;
         std::vector<Eigen::Vector3d> sample;
         sample.reserve(kProfileSample);
-        for (size_t i = 0; i < points.size() && sample.size() < kProfileSample; i += stride)
-            sample.push_back(points[i]);
+        for (size_t i = 0; i < kProfileSample; i++)
+            sample.push_back(points[i * points.size() / kProfileSample]);
         return sample;
     }
 
