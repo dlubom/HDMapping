@@ -331,25 +331,43 @@ namespace revisit_slip
         return range >= kMinRange && range <= kMaxRange;
     }
 
-    int windows_per_block(int threshold_nr_poses)
+    std::vector<size_t> block_starts(const std::vector<WorkerData>& worker_data, double block_seconds)
     {
-        constexpr double kImuPeriod = 0.005; // [s]
-        if (threshold_nr_poses < 1)
-            return 1;
-        return std::max(static_cast<int>(std::lround(kBlockSeconds / (threshold_nr_poses * kImuPeriod))), 1);
+        std::vector<size_t> starts;
+        if (!(block_seconds > 0.0))
+            return starts;
+        bool timed = false; // the open block has seen a window with timestamps
+        double block_time = 0.0; // of the first such window
+        for (size_t i = 0; i < worker_data.size(); i++)
+        {
+            const auto& timestamps = worker_data[i].intermediate_trajectory_timestamps;
+            if (starts.empty() || (timed && !timestamps.empty() && timestamps.front().first >= block_time + block_seconds))
+            {
+                starts.push_back(i);
+                timed = false;
+            }
+            if (!timed && !timestamps.empty())
+            {
+                block_time = timestamps.front().first;
+                timed = true;
+            }
+        }
+        return starts;
     }
 
-    std::vector<Segment> correct_revisit_slip(std::vector<WorkerData>& worker_data, int block_windows)
+    std::vector<Segment> correct_revisit_slip(std::vector<WorkerData>& worker_data, double block_seconds)
     {
-        if (worker_data.empty() || block_windows < 1)
+        const std::vector<size_t> starts = block_starts(worker_data, block_seconds);
+        if (starts.empty())
             return {};
         const spdlog::stopwatch stopwatch;
 
         RevisitSlipCorrection correction;
         Block block;
-        for (size_t first = 0; first < worker_data.size(); first += block_windows)
+        for (size_t b = 0; b < starts.size(); b++)
         {
-            const size_t end = std::min(first + block_windows, worker_data.size());
+            const size_t first = starts[b];
+            const size_t end = b + 1 < starts.size() ? starts[b + 1] : worker_data.size();
             block.points.clear(); // origin and time stay those of the block before when this one has no usable window
             bool has_origin = false;
             bool has_time = false;

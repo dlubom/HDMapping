@@ -205,11 +205,12 @@ namespace revisit_slip
     //! Whether a point in the scanner frame is used: finite and kMinRange to kMaxRange from the scanner.
     bool in_range(const Eigen::Vector3d& point);
 
-    //! Number of step 1 windows in a block, for windows of threshold_nr_poses nodes at the 200 Hz IMU rate.
-    int windows_per_block(int threshold_nr_poses);
+    //! Index of the first window of every block. A block takes the windows that start less than block_seconds after its
+    //! first one; a window without timestamps stays in the block before it.
+    std::vector<size_t> block_starts(const std::vector<WorkerData>& worker_data, double block_seconds);
 
-    //! Runs the correction on the trajectory computed by step 1: reads the cached points of the windows, block_windows
-    //! windows per block, and moves the nodes in place. Returns the segments it found; a window that cannot be read is
+    //! Runs the correction on the trajectory computed by step 1: reads the cached points of the windows, block_seconds
+    //! of them per block, and moves the nodes in place. Returns the segments it found; a window that cannot be read is
     //! skipped.
-    std::vector<Segment> correct_revisit_slip(std::vector<WorkerData>& worker_data, int block_windows);
+    std::vector<Segment> correct_revisit_slip(std::vector<WorkerData>& worker_data, double block_seconds = kBlockSeconds);
 } // namespace revisit_slip

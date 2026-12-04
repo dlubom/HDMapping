@@ -794,7 +794,7 @@ TEST_CASE("revisit slip: the nodes of step 1 are moved by the slip")
     CachedShaft shaft;
     const std::vector<WorkerData> before = shaft.worker_data;
 
-    const std::vector<revisit_slip::Segment> segments = revisit_slip::correct_revisit_slip(shaft.worker_data, 1);
+    const std::vector<revisit_slip::Segment> segments = revisit_slip::correct_revisit_slip(shaft.worker_data, 1.0);
 
     CHECK(
         std::count_if(
@@ -825,13 +825,60 @@ TEST_CASE("revisit slip: the nodes of step 1 are moved by the slip")
     CHECK(at_28.dot(kAxis) > at_27.dot(kAxis) + 0.3);
 }
 
-TEST_CASE("revisit slip: windows per block")
+namespace
 {
-    CHECK(revisit_slip::windows_per_block(20) == 50);
-    CHECK(revisit_slip::windows_per_block(60) == 17);
-    CHECK(revisit_slip::windows_per_block(2000) == 1);
-    CHECK(revisit_slip::windows_per_block(1) == 1000);
-    CHECK(revisit_slip::windows_per_block(0) == 1);
+    // Windows that start at the given times; a negative time stands for a window without timestamps.
+    std::vector<WorkerData> windows_at(const std::vector<double>& times)
+    {
+        std::vector<WorkerData> worker_data(times.size());
+        for (size_t i = 0; i < times.size(); i++)
+            if (times[i] >= 0.0)
+                worker_data[i].intermediate_trajectory_timestamps = { { times[i], 0.0 }, { times[i] + 0.05, 0.0 } };
+        return worker_data;
+    }
+} // namespace
+
+TEST_CASE("revisit slip: a block takes the windows that start within its length of its first one")
+{
+    std::vector<double> times;
+    for (int i = 0; i < 120; i++)
+        times.push_back(1000.0 + 0.125 * i);
+
+    CHECK(revisit_slip::block_starts(windows_at(times), 5.0) == std::vector<size_t>{ 0, 40, 80 });
+    CHECK(revisit_slip::block_starts(windows_at(times), 2.5) == std::vector<size_t>{ 0, 20, 40, 60, 80, 100 });
+}
+
+TEST_CASE("revisit slip: skipped windows and gaps do not lengthen a block")
+{
+    // nothing between 1 s and 4.5 s, nothing between 5.5 s and 20 s
+    CHECK(revisit_slip::block_starts(windows_at({ 0.0, 0.5, 1.0, 4.5, 5.0, 5.5, 20.0, 20.5 }), 5.0) == std::vector<size_t>{ 0, 4, 6 });
+}
+
+TEST_CASE("revisit slip: a window without timestamps stays in the block before it")
+{
+    CHECK(revisit_slip::block_starts(windows_at({ 0.0, -1.0, 3.0, -1.0, 6.0, -1.0 }), 5.0) == std::vector<size_t>{ 0, 4 });
+    // the first block is timed from the first window that has timestamps
+    CHECK(revisit_slip::block_starts(windows_at({ -1.0, -1.0, 7.0, 9.0, 12.0 }), 5.0) == std::vector<size_t>{ 0, 4 });
+    CHECK(revisit_slip::block_starts(windows_at({ -1.0, -1.0 }), 5.0) == std::vector<size_t>{ 0 });
+}
+
+TEST_CASE("revisit slip: no windows or no block length give no blocks")
+{
+    CHECK(revisit_slip::block_starts({}, 5.0).empty());
+    CHECK(revisit_slip::block_starts(windows_at({ 0.0, 1.0 }), 0.0).empty());
+    CHECK(revisit_slip::block_starts(windows_at({ 0.0, 1.0 }), -1.0).empty());
+}
+
+TEST_CASE("revisit slip: the windows of step 1 are grouped into blocks by time")
+{
+    CachedShaft shaft;
+
+    // windows one second apart, two per block: 19 blocks instead of 37
+    const std::vector<revisit_slip::Segment> segments = revisit_slip::correct_revisit_slip(shaft.worker_data, 2.0);
+
+    REQUIRE_FALSE(segments.empty());
+    for (const revisit_slip::Segment& segment : segments)
+        CHECK(segment.last_block <= 18);
 }
 
 TEST_CASE("revisit slip: points closer than 0.4 m or further than 6 m from the scanner are not used")
@@ -856,7 +903,7 @@ TEST_CASE("revisit slip: a room without revisit is left unchanged")
     CachedRoom room(6);
     const std::vector<WorkerData> before = room.worker_data;
 
-    const std::vector<revisit_slip::Segment> segments = revisit_slip::correct_revisit_slip(room.worker_data, 1);
+    const std::vector<revisit_slip::Segment> segments = revisit_slip::correct_revisit_slip(room.worker_data, 1.0);
 
     for (const revisit_slip::Segment& segment : segments)
         CHECK_FALSE(segment.applied);
@@ -876,10 +923,10 @@ TEST_CASE("revisit slip: unreadable windows are skipped")
     REQUIRE(save_vector_data(room.worker_data[4].intermediate_points_cache_file_name.string(), points));
     const std::vector<WorkerData> before = room.worker_data;
 
-    revisit_slip::correct_revisit_slip(room.worker_data, 2);
+    revisit_slip::correct_revisit_slip(room.worker_data, 2.0);
 
     check_unchanged(room.worker_data, before);
-    CHECK(revisit_slip::correct_revisit_slip(room.worker_data, 0).empty());
+    CHECK(revisit_slip::correct_revisit_slip(room.worker_data, 0.0).empty());
     std::vector<WorkerData> none;
-    CHECK(revisit_slip::correct_revisit_slip(none, 50).empty());
+    CHECK(revisit_slip::correct_revisit_slip(none, 5.0).empty());
 }

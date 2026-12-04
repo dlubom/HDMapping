@@ -736,7 +736,7 @@ void step2(const std::atomic<bool>& loPause)
     const bool success = compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, loParked);
     if (success && params.use_revisit_slip_correction)
     {
-        revisit_slip::correct_revisit_slip(worker_data, revisit_slip::windows_per_block(params.threshold_nr_poses));
+        revisit_slip::correct_revisit_slip(worker_data);
         params.total_length_of_calculated_trajectory = trajectory_length(worker_data);
         spdlog::info(
             "total_length_of_calculated_trajectory after the revisit slip correction: {} [m]",
@@ -2059,7 +2059,7 @@ bool step2(std::vector<WorkerData>& worker_data, LidarOdometryParams& params, co
     const bool success = compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, parked);
     if (success && params.use_revisit_slip_correction)
     {
-        revisit_slip::correct_revisit_slip(worker_data, revisit_slip::windows_per_block(params.threshold_nr_poses));
+        revisit_slip::correct_revisit_slip(worker_data);
         params.total_length_of_calculated_trajectory = trajectory_length(worker_data);
         spdlog::info(
             "total_length_of_calculated_trajectory after the revisit slip correction: {} [m]",
