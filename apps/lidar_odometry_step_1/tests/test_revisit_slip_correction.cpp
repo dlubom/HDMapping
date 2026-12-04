@@ -318,6 +318,73 @@ TEST_CASE("revisit slip: acceptance")
     CHECK_FALSE(revisit_slip::accept({ 7, tracked(true, peak(88, 0.9, 0.1), 0.3) }, at(88), 0.0).accepted);
 }
 
+TEST_CASE("revisit slip: the blocks within the map end at the last one that fits it at some offset")
+{
+    const revisit_slip::TrackedBlock fits = tracked(true, peak(30, 0.4, 0.1)), fits_nowhere = tracked(false, peak(30, 0.39, 0.1));
+
+    CHECK(revisit_slip::blocks_within_map({ fits, fits, fits_nowhere, fits_nowhere }) == 2);
+    CHECK(revisit_slip::blocks_within_map({ fits, fits_nowhere, fits }) == 3);
+    CHECK(revisit_slip::blocks_within_map({ fits_nowhere, fits_nowhere }) == 0);
+    CHECK(revisit_slip::blocks_within_map({ fits, tracked(true, {}) }) == 1);
+    CHECK(revisit_slip::blocks_within_map({}) == 0);
+}
+
+TEST_CASE("revisit slip: blocks after the last one within the map keep its offset")
+{
+    // without support along the axis the tracker follows even a faint peak
+    const revisit_slip::TrackedBlock faint_125 = tracked(true, peak(125, 0.3, 0.1)), faint_130 = tracked(true, peak(130, 0.3, 0.1));
+    const std::vector<revisit_slip::TrackedBlock> blocks{ tracked(true, peak(110)), tracked(true, peak(110)), faint_125, faint_130 };
+    REQUIRE(revisit_slip::track_offsets(blocks) == std::vector<int>{ 110, 110, 125, 130 });
+
+    CHECK(revisit_slip::segment_offsets(blocks) == std::vector<int>{ 110, 110, 110, 110 });
+    // a faint block before the last one within the map is tracked like any other
+    CHECK(
+        revisit_slip::segment_offsets({ tracked(true, peak(110)), faint_125, tracked(true, peak(112)) }) ==
+        std::vector<int>{ 110, 125, 112 });
+
+    // no block within the map: nothing to follow
+    CHECK(revisit_slip::segment_offsets({ faint_125, faint_130 }) == std::vector<int>{ 90, 90 });
+    CHECK(revisit_slip::segment_offsets({}).empty());
+    CHECK(revisit_slip::segment_offsets({ tracked(true, peak(110)), tracked(true, {}) }).empty());
+}
+
+TEST_CASE("revisit slip: blocks at the end of a segment that fit the map at no offset are not judged")
+{
+    // +2 m pinned by seven blocks, then three blocks of a place the map does not hold
+    std::vector<revisit_slip::TrackedBlock> blocks(7, tracked(true, peak(110, 0.9, 0.1), 0.3));
+    blocks.insert(blocks.end(), 3, tracked(false, peak(110, 0.2, 0.1), 0.1));
+    const std::vector<int> states(10, 110);
+
+    const revisit_slip::Acceptance left = revisit_slip::accept(blocks, states, 0.0);
+    CHECK(left.accepted);
+    CHECK(left.fit == doctest::Approx(0.9));
+    CHECK(left.gain == doctest::Approx(0.6));
+    CHECK(left.contrast == doctest::Approx(0.8));
+    CHECK(left.degenerate_blocks == 7);
+
+    // the offset is the one of the last block judged
+    std::vector<int> drifting = states;
+    drifting[8] = drifting[9] = 150;
+    CHECK(revisit_slip::accept(blocks, drifting, 3.0).net_advance == doctest::Approx(5.0));
+
+    // a block that fits the map somewhere is judged, at its own offset: the limit is a best fit of 0.4
+    blocks[8] = blocks[9] = tracked(false, peak(60, 0.4, 0.0), 0.0);
+    const revisit_slip::Acceptance elsewhere = revisit_slip::accept(blocks, states, 0.0);
+    CHECK_FALSE(elsewhere.accepted);
+    CHECK(elsewhere.fit == doctest::Approx(0.2 / 3.0));
+    blocks[8] = blocks[9] = tracked(false, peak(60, 0.39, 0.0), 0.0);
+    CHECK(revisit_slip::accept(blocks, states, 0.0).accepted);
+
+    // no block fits the map: nothing is judged
+    const revisit_slip::Acceptance none =
+        revisit_slip::accept({ 7, tracked(true, peak(110, 0.39, 0.1), 0.1) }, std::vector<int>(7, 110), 0.0);
+    CHECK_FALSE(none.accepted);
+    CHECK(none.fit == 0.0);
+    CHECK(none.gain == 0.0);
+    CHECK(none.contrast == 0.0);
+    CHECK(none.degenerate_blocks == 7);
+}
+
 TEST_CASE("revisit slip: an offset must be pinned from the far side")
 {
     // the fit stays as good further from zero: the scan was only pulled back into a uniform stretch of the old map
@@ -519,6 +586,37 @@ TEST_CASE("revisit slip: slip on the way back through a shaft is corrected")
         CHECK(correction.corrections()[k].isZero());
     CHECK((correction.corrections()[36] - kSlip * kAxis).norm() <= 0.3);
     CHECK(correction.corrections()[33] == correction.corrections()[36]);
+}
+
+TEST_CASE("revisit slip: a slip is corrected when the scanner then leaves what the map holds")
+{
+    // Back up the shaft until two blocks have the upper chamber in view again (30 and 31), then on through a passage
+    // never seen before, where the recording ends. The blocks in the passage fit the map at no offset.
+    const size_t back = 31;
+    revisit_slip::RevisitSlipCorrection correction;
+    for (size_t k = 0; k <= back; k++)
+        correction.add_block(shaft_blocks()[k]);
+    Cloud passage;
+    add_shaft(passage, -6.0 * kAxis, kAxis, (kU + kW).normalized(), (kW - kU).normalized(), 12.0, 2.0);
+    for (size_t k = back + 1; k <= back + 3; k++)
+    {
+        revisit_slip::Block block;
+        block.origin = shaft_blocks()[back].origin + static_cast<double>(k - back) * kAxis;
+        block.time = static_cast<double>(k);
+        block.points = moved(passage, block.origin);
+        correction.add_block(block);
+    }
+    correction.finish();
+
+    REQUIRE_FALSE(correction.segments().empty());
+    const revisit_slip::Segment& last = correction.segments().back();
+    CHECK(last.first_block == 25);
+    CHECK(last.last_block == static_cast<int>(back) + 3);
+    CHECK(last.applied);
+    CHECK((last.final_offset * last.axis - kSlip * kAxis).norm() <= 0.3);
+    REQUIRE(correction.corrections().size() == back + 4);
+    CHECK((correction.corrections()[back] - kSlip * kAxis).norm() <= 0.3);
+    CHECK(correction.corrections()[back + 3] == correction.corrections()[back]);
 }
 
 TEST_CASE("revisit slip: a correction back to where the segment opened is left alone")

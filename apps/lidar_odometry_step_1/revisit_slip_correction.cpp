@@ -155,6 +155,26 @@ namespace revisit_slip
         return states;
     }
 
+    size_t blocks_within_map(const std::vector<TrackedBlock>& blocks)
+    {
+        size_t within = blocks.size();
+        while (within > 0 &&
+               (blocks[within - 1].profile.empty() ||
+                *std::max_element(blocks[within - 1].profile.begin(), blocks[within - 1].profile.end()) < kAcceptFit))
+            within--;
+        return within;
+    }
+
+    std::vector<int> segment_offsets(const std::vector<TrackedBlock>& blocks)
+    {
+        if (!std::all_of(blocks.begin(), blocks.end(), has_full_profile))
+            return {};
+        const size_t within = blocks_within_map(blocks);
+        std::vector<int> states = track_offsets({ blocks.begin(), blocks.begin() + within });
+        states.resize(blocks.size(), states.empty() ? kZeroState : states.back());
+        return states;
+    }
+
     Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states, double advance)
     {
         Acceptance result;
@@ -167,19 +187,22 @@ namespace revisit_slip
             return result;
         for (const TrackedBlock& block : blocks)
             result.degenerate_blocks += block.degenerate;
-        const size_t first = blocks.size() > kAcceptBlocks ? blocks.size() - kAcceptBlocks : 0;
-        for (size_t b = first; b < blocks.size(); b++)
+        const size_t last = blocks_within_map(blocks); // one past the last block judged
+        if (last == 0)
+            return result;
+        const size_t first = last > kAcceptBlocks ? last - kAcceptBlocks : 0;
+        for (size_t b = first; b < last; b++)
         {
             result.fit += blocks[b].profile[states[b]];
             result.gain += blocks[b].profile[states[b]] - blocks[b].fit_at_slam;
         }
-        result.fit /= blocks.size() - first;
-        result.gain /= blocks.size() - first;
+        result.fit /= last - first;
+        result.gain /= last - first;
 
         // the best fit from kContrastNearStates to kContrastFarStates further from zero than the tracked offset
-        const int outward = states.back() >= kZeroState ? 1 : -1;
+        const int outward = states[last - 1] >= kZeroState ? 1 : -1;
         bool far_side_seen = true;
-        for (size_t b = first; b < blocks.size(); b++)
+        for (size_t b = first; b < last; b++)
         {
             double beyond = -1.0;
             for (int step = kContrastNearStates; step <= kContrastFarStates; step++)
@@ -191,9 +214,9 @@ namespace revisit_slip
             far_side_seen = far_side_seen && beyond >= 0.0;
             result.contrast += blocks[b].profile[states[b]] - beyond;
         }
-        result.contrast = far_side_seen ? result.contrast / (blocks.size() - first) : 0.0;
+        result.contrast = far_side_seen ? result.contrast / (last - first) : 0.0;
 
-        const double offset = offset_of_state(states.back());
+        const double offset = offset_of_state(states[last - 1]);
         result.net_advance = advance + offset;
         result.accepted = result.fit >= kAcceptFit && result.gain >= kAcceptGain && result.contrast >= kAcceptContrast &&
             std::abs(offset) >= kAcceptMinOffset && result.degenerate_blocks >= kAcceptMinDegenerateBlocks &&
@@ -265,7 +288,7 @@ namespace revisit_slip
 
     void RevisitSlipCorrection::close_segment()
     {
-        const std::vector<int> states = track_offsets(tracked);
+        const std::vector<int> states = segment_offsets(tracked);
         Segment segment;
         segment.first_block = segment_first_block;
         segment.last_block = segment_first_block + static_cast<int>(tracked.size()) - 1;

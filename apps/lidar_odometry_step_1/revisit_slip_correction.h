@@ -97,6 +97,14 @@ namespace revisit_slip
     //! cheaply in degenerate blocks and hardly at all in the others. Empty when a profile has not kOffsetStates values.
     std::vector<int> track_offsets(const std::vector<TrackedBlock>& blocks);
 
+    //! Number of blocks of a segment up to the last one that fits the map at some offset, that is whose profile reaches
+    //! kAcceptFit. The blocks after it have left what the map holds and say nothing about the offset.
+    size_t blocks_within_map(const std::vector<TrackedBlock>& blocks);
+
+    //! Offset state of every block of a segment: track_offsets() of the blocks within the map; the blocks after them
+    //! keep the offset of the last one within. Empty when a profile has not kOffsetStates values.
+    std::vector<int> segment_offsets(const std::vector<TrackedBlock>& blocks);
+
     struct Acceptance
     {
         double fit = 0.0; //!< mean fit at the tracked offsets
@@ -107,12 +115,12 @@ namespace revisit_slip
         bool accepted = false;
     };
 
-    //! Decides whether the offsets of a segment may be applied: the fit and the gain of its last kAcceptBlocks blocks, the
-    //! final offset and the number of blocks without support along the axis must all be large enough. The fit must also
-    //! drop further from zero offset: a scan that has left the map fits a uniform stretch of it at any offset that
-    //! pulls it back far enough, and that pins nothing. advance is how far the odometry moved along the axis from the
-    //! first block to the last: an offset that takes most of it back would leave the scanner where the segment opened,
-    //! which is also what a scan pulled back to the old map looks like.
+    //! Decides whether the offsets of a segment may be applied: the fit and the gain of the last kAcceptBlocks of its
+    //! blocks within the map, the offset of the last of them and the number of blocks without support along the axis
+    //! must all be large enough. The fit must also drop further from zero offset: a scan that has left the map fits a
+    //! uniform stretch of it at any offset that pulls it back far enough, and that pins nothing. advance is how far the
+    //! odometry moved along the axis from the first block to the last: an offset that takes most of it back would
+    //! leave the scanner where the segment opened, which is also what a scan pulled back to the old map looks like.
     Acceptance accept(const std::vector<TrackedBlock>& blocks, const std::vector<int>& states, double advance);
 
     //! About five seconds of scanning.
