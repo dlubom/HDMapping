@@ -2733,11 +2733,7 @@ static bool compute_step_2_impl(
 
         spdlog::info("finished computation, elapsed time: {:.2f}s", stopwatch_total);
 
-        params.total_length_of_calculated_trajectory = 0;
-        for (int i = 1; i < worker_data.size(); i++)
-            params.total_length_of_calculated_trajectory +=
-                (worker_data[i].intermediate_trajectory[0].translation() - worker_data[i - 1].intermediate_trajectory[0].translation())
-                    .norm();
+        params.total_length_of_calculated_trajectory = trajectory_length(worker_data);
 
         spdlog::info("total_length_of_calculated_trajectory: {} [m]", params.total_length_of_calculated_trajectory);
         spdlog::info("total_iterations: {}", total_iterations);

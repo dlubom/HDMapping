@@ -18,6 +18,7 @@
 #include "lidar_odometry.h"
 #include "lidar_odometry_utils.h"
 #include "render_cache.h"
+#include "revisit_slip_correction.h"
 #include "trajectory_follow.h"
 
 #include <Core/export_laz.h>
@@ -733,6 +734,14 @@ void step2(const std::atomic<bool>& loPause)
 {
     double ts_failure = 0.0;
     const bool success = compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, loParked);
+    if (success && params.use_revisit_slip_correction)
+    {
+        revisit_slip::correct_revisit_slip(worker_data, revisit_slip::windows_per_block(params.threshold_nr_poses));
+        params.total_length_of_calculated_trajectory = trajectory_length(worker_data);
+        spdlog::info(
+            "total_length_of_calculated_trajectory after the revisit slip correction: {} [m]",
+            params.total_length_of_calculated_trajectory);
+    }
     publish_trajectory_preview(worker_data, true);
     if (success)
         step_2_done = true;
@@ -1048,6 +1057,11 @@ void settings_gui()
                 ImGui::SetTooltip(
                     "A window with too few points is skipped together with its IMU samples. On: the rotation the IMU "
                     "measured meanwhile is applied to the next window, so the trajectory keeps its orientation.");
+            ImGui::Checkbox("Correct slip along shafts on revisit", &params.use_revisit_slip_correction);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "After the odometry, finds places passed again where the walls do not show motion along one axis (a shaft, "
+                    "a narrow tunnel) and moves the trajectory to where the scans fit the earlier map. Set before computing.");
             if (params.use_vqf)
             {
                 ImGui::InputDouble("VQF tauAcc [s]", &params.vqf_tauAcc, 0.0, 0.0, "%.3f");
@@ -2042,7 +2056,16 @@ bool step2(std::vector<WorkerData>& worker_data, LidarOdometryParams& params, co
     double ts_failure = 0.0;
     std::atomic<float> loProgress;
     std::atomic<bool> parked{ false };
-    return compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, parked);
+    const bool success = compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, parked);
+    if (success && params.use_revisit_slip_correction)
+    {
+        revisit_slip::correct_revisit_slip(worker_data, revisit_slip::windows_per_block(params.threshold_nr_poses));
+        params.total_length_of_calculated_trajectory = trajectory_length(worker_data);
+        spdlog::info(
+            "total_length_of_calculated_trajectory after the revisit slip correction: {} [m]",
+            params.total_length_of_calculated_trajectory);
+    }
+    return success;
 }
 
 //! Window close: while odometry runs, ask first. A confirmed quit pauses the run and keeps the
