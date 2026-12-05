@@ -71,6 +71,14 @@ jobs:
           ./macos_bundle_toolkit/create_dir_bundle_dmg.sh
           mv build/HDMapping.dmg "build/HDMapping-${VERSION}.dmg"
 
+      - name: Start step 2 from the packaged DMG
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "build/HDMapping-${VERSION}.dmg"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          cd "$RUNNER_TEMP"
+          "$mount_dir/HDMapping/bin/multi_view_tls_registration_step_2" --help
+
       - name: Upload DMG Artifact
         uses: actions/upload-artifact@v4
         with:
