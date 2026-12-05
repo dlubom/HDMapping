@@ -82,16 +82,32 @@ bundle_dylib() {
     chmod +w "$dest"
     
     # Change its install name to use @loader_path (for dylibs referencing other dylibs)
-    install_name_tool -id "@loader_path/$dylib_name" "$dest" 2>/dev/null || true
+    install_name_tool -id "@loader_path/$dylib_name" "$dest"
     
     echo "  ✓ Bundled: $dylib_name"
     
     # Recursively bundle dependencies of this dylib
-    local deps=$(otool -L "$dylib_path" | grep -v ":" | awk '{print $1}' | grep -v "^/usr/lib" | grep -v "^/System" | grep -v "@rpath" | grep -v "@loader_path")
+    local deps=$(otool -L "$dylib_path" | grep -v ":" | awk '{print $1}' | grep -v "^/usr/lib" | grep -v "^/System")
+    local dep loader_dir rpaths
+    loader_dir=$(dirname "$dylib_path")
+    rpaths=$(otool -l "$dylib_path" | awk '/cmd LC_RPATH/ {getline; getline; sub(/^ *path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}')
     for dep in $deps; do
         local dep_name=$(basename "$dep")
         if [[ "$dep" == *".dylib"* ]]; then
-            # Try the original path first, then search
+            # Resolve relative references before relocating the source library.
+            if [[ "$dep" == @loader_path/* ]]; then
+                dep="$loader_dir/${dep#@loader_path/}"
+            elif [[ "$dep" == @rpath/* ]]; then
+                local rpath candidate
+                while IFS= read -r rpath; do
+                    [[ -n "$rpath" ]] || continue
+                    candidate="${rpath/#@loader_path/$loader_dir}/${dep#@rpath/}"
+                    if [ -f "$candidate" ]; then
+                        dep="$candidate"
+                        break
+                    fi
+                done <<< "$rpaths"
+            fi
             if [ -f "$dep" ]; then
                 bundle_dylib "$dep"
             else
@@ -135,10 +151,10 @@ fix_binary_dylibs() {
             # Always change reference to use appropriate path
             if [ "$is_dylib" = true ]; then
                 # For dylibs in lib/, use @loader_path
-                install_name_tool -change "$dep" "@loader_path/$dep_name" "$binary" 2>/dev/null || true
+                install_name_tool -change "$dep" "@loader_path/$dep_name" "$binary"
             else
                 # For executables in bin/, use @executable_path/../lib
-                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary" 2>/dev/null || true
+                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary"
             fi
         elif [[ "$dep" == "@loader_path/"* ]]; then
             # Already uses @loader_path - ensure the dylib is bundled and update if needed
@@ -151,7 +167,7 @@ fix_binary_dylibs() {
             # Ensure correct path for context (executable vs dylib)
             if [ "$is_dylib" = false ]; then
                 # For executables, change to @executable_path/../lib
-                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary" 2>/dev/null || true
+                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary"
             fi
             # For dylibs, @loader_path is already correct
         elif [[ "$dep" == "@executable_path/"* ]]; then
@@ -170,10 +186,10 @@ fix_binary_dylibs() {
             # Change reference in binary to use appropriate path
             if [ "$is_dylib" = true ]; then
                 # For dylibs in lib/, use @loader_path
-                install_name_tool -change "$dep" "@loader_path/$dep_name" "$binary" 2>/dev/null || true
+                install_name_tool -change "$dep" "@loader_path/$dep_name" "$binary"
             else
                 # For executables in bin/, use @executable_path/../lib
-                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary" 2>/dev/null || true
+                install_name_tool -change "$dep" "@executable_path/../lib/$dep_name" "$binary"
             fi
         fi
     done
