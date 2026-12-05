@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
 
 rem ============================================================
 rem  deploy_mandeye.bat
@@ -11,10 +11,10 @@ rem
 rem  Always also produces a .zip of the deploy folder.
 rem
 rem  Usage:
-rem    deploy_mandeye.bat [deploy_dir] [--strict]
+rem    deploy_mandeye.bat [deploy_dir]
 rem
 rem    deploy_dir  - optional, defaults to <repo>\deploy\mandeye
-rem    --strict    - fail if any expected executable or DLL is missing
+rem    GitHub Actions fails deployment if an expected file cannot be copied.
 rem ============================================================
 
 set "REPO_ROOT=%~dp0"
@@ -49,32 +49,16 @@ if not exist "%DEPLOY_DIR%" mkdir "%DEPLOY_DIR%"
 if not exist "%DEPLOY_DIR%\proj" mkdir "%DEPLOY_DIR%\proj"
 if not exist "%DEPLOY_DIR%\sample_data" mkdir "%DEPLOY_DIR%\sample_data"
 
-echo Copying executables and DLLs...
-xcopy /Y /Q "%BUILD_DIR%\*.exe" "%DEPLOY_DIR%\" >nul
-xcopy /Y /Q "%BUILD_DIR%\*.dll" "%DEPLOY_DIR%\" >nul
-
-rem Executables and DLLs expected in the full Windows package. If a target wasn't built (e.g. you
-rem only built a subset), it just won't be in BUILD_DIR and the xcopy above
-rem silently skips it - so check explicitly and warn.
-rem
-rem This list has to be kept in sync by hand with the hdmapping_install_app()
-rem calls in apps/*/CMakeLists.txt. hd_mapper is deliberately absent: it is
-rem gated behind BUILD_WITH_HD_MAPPER_APPLICATION, which defaults to OFF, so
-rem listing it would warn on every normal build.
+rem Keep the release file list in sync with the shipped hdmapping_install_app()
+rem targets and their DLLs. The optional hd_mapper is excluded.
 set "EXPECTED=camera_lidar_calibration.exe camera_lidar_intrinsics_calib.exe camera_lidar_trajectory_viewer.exe concatenate_multi_livox.exe drag_folder_with_mandeye_data_and_drop_here-precision_forestry.exe laz_to_mcap.exe laz_to_pcd.exe laz_to_ply.exe laz_to_txt.exe lidar_odometry_step_1.exe livox_mid_360_intrinsic_calibration.exe mandeye_compare_trajectories.exe mandeye_mission_recorder_calibration.exe mandeye_raw_data_viewer.exe mandeye_single_session_viewer.exe matrix_mul.exe mcap_to_laz.exe multiply_timestamps_session_point_cloud_laz.exe multiply_timestamps_session_trajectory_csv.exe multi_session_registration_step_3.exe multi_view_tls_registration_step_2.exe ouster_pcap_to_laz.exe hesai_pcap_to_laz.exe pcd_to_laz.exe precision_forestry_tools.exe session_intensity_panoramas.exe session_to_mcap.exe session_to_session_rigid_registration.exe session_uncertainty_calculation.exe split_multi_livox.exe freeglut.dll laszip3.dll opencv_world4130.dll proj_9_3.dll tbb12.dll z.dll"
 
-set "MISSING="
+echo Copying executables and DLLs...
 for %%F in (%EXPECTED%) do (
-    if not exist "%DEPLOY_DIR%\%%F" set "MISSING=!MISSING! %%F"
-)
-
-if defined MISSING (
-    echo   WARNING: the following expected files were not found in the build output
-    echo   and are missing from the deploy folder ^(target not built?^):
-    for %%F in (!MISSING!) do echo     - %%F
-    if /I "%~2"=="--strict" exit /b 1
-) else (
-    echo   all expected executables and DLLs present.
+    copy /Y "%BUILD_DIR%\%%F" "%DEPLOY_DIR%\%%F" >nul 2>&1 || (
+        echo   WARNING: could not copy %%F from the build output.
+        if "%GITHUB_ACTIONS%"=="true" exit /b 1
+    )
 )
 
 echo Copying PROJ database (proj.db)...
