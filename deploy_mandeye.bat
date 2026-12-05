@@ -75,6 +75,14 @@ if defined MISSING (
     echo   all expected executables and DLLs present.
 )
 
+if not exist "%DEPLOY_DIR%\multi_view_tls_registration_step_2.exe" if not exist "%DEPLOY_DIR%\bow_loop_closure_detect.exe" goto :skip_bow
+echo Copying BoW vocabulary...
+copy /Y "%BUILD_DIR%\hdmapping-orb-mur.fbow" "%DEPLOY_DIR%\" >nul
+if errorlevel 1 exit /b 1
+copy /Y "%REPO_ROOT%\3rdparty\fbow-NOTICE.txt" "%DEPLOY_DIR%\" >nul
+if errorlevel 1 exit /b 1
+:skip_bow
+
 echo Copying PROJ database (proj.db)...
 if exist "%PROJ_DB_SRC%" (
     copy /Y "%PROJ_DB_SRC%" "%DEPLOY_DIR%\proj.db" >nul

@@ -213,6 +213,9 @@ for binary in "$BUILD_BIN_DIR"/*; do
         BINARY_COUNT=$((BINARY_COUNT + 1))
     fi
 done
+if [[ -x "$BUNDLE_DIR/bin/multi_view_tls_registration_step_2" || -x "$BUNDLE_DIR/bin/bow_loop_closure_detect" ]]; then
+    cp "$BUILD_BIN_DIR/hdmapping-orb-mur.fbow" 3rdparty/fbow-NOTICE.txt "$BUNDLE_DIR/bin/"
+fi
 echo "  Total: $BINARY_COUNT executables copied"
 
 echo -e "${YELLOW}Step 3: Detecting and bundling dynamic libraries...${NC}"

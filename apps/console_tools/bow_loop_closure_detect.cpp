@@ -57,11 +57,10 @@ int main(int argc, char* argv[])
 
     auto chunk_frames = bow_loop_closure::associateFramesToChunks(session.point_clouds_container, frames, params.max_frame_time_gap_ns);
 
-    std::string vocab_path = bow_loop_closure::defaultVocabularyPath();
     std::unique_ptr<fbow::Vocabulary> vocabulary;
     try
     {
-        vocabulary = std::make_unique<fbow::Vocabulary>(bow_loop_closure::loadVocabulary(vocab_path));
+        vocabulary = std::make_unique<fbow::Vocabulary>(bow_loop_closure::loadVocabulary(bow_loop_closure::defaultVocabularyPath()));
     } catch (const std::exception& e)
     {
         spdlog::error("{}", e.what());
