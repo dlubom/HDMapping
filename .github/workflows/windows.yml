@@ -44,7 +44,7 @@ jobs:
       - name: Configure CMake
         # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
         # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
-        run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_TESTING=ON -DHD_CPU_OPTIMIZATION=GENERIC
+        run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_CLI_TOOLS=ON -DBUILD_TESTING=ON -DHD_CPU_OPTIMIZATION=GENERIC
 
       - name: Build
         # Build your program with the given configuration
@@ -63,7 +63,36 @@ jobs:
 
       - name: Deploy mandeye package
         shell: cmd
-        run: deploy_mandeye.bat "${{github.workspace}}\deploy\mandeye"
+        run: deploy_mandeye.bat "${{github.workspace}}\deploy\mandeye" --strict
+
+      - name: Test unpacked Windows package
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import tomllib
+          from pathlib import Path
+          from tempfile import mkdtemp
+          from zipfile import ZipFile
+
+          (archive,) = Path("deploy").glob("*.zip")
+          package = Path(mkdtemp(prefix="HDMapping test ", dir=os.environ["RUNNER_TEMP"]))
+          with ZipFile(archive) as bundle:
+              bundle.extractall(package)
+          for name in ("proj.db", "egm96_15.gtx"):
+              if not (package / name).stat().st_size:
+                  raise ValueError(f"Empty packaged file: {name}")
+
+          os.environ["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
+          for tool in ("mandeye_raw_data_viewer", "mandeye_single_session_viewer",
+                       "multi_view_tls_registration_step_2", "multi_session_registration_step_3"):
+              subprocess.run([package / (tool + ".exe"), "--help"], cwd=package, check=True, timeout=30)
+          params = package / "parametry-Żółć.toml"
+          subprocess.run([package / "lidar_odometry_step_1.exe", "--dump-default-params", params],
+                         cwd=package, check=True, timeout=30)
+          with params.open("rb") as stream:
+              if not tomllib.load(stream):
+                  raise ValueError("Empty default parameter set")
 
       - name: Upload mandeye folder as artifact
         uses: actions/upload-artifact@v4
