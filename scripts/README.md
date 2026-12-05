@@ -12,6 +12,8 @@
 
 * `run_check_clang_format.py` — checks whether running `clang-format` would modify any tracked project files. The script runs `run_clang_format.py` and then checks the Git working tree for changes. If formatting would produce changes, the check fails and lists the affected files.
 
+* `check_windows_package.py` — on Windows with Python 3.11 or newer, runs Step 1 from a trusted deployment ZIP and verifies the PROJ files and a TOML file with a Polish filename. Usage `python scripts/check_windows_package.py path/to/mandeye.zip`.
+
 * `run_submodules_sync_update.py` — initializes and updates Git submodules recursively using:
   `git submodule sync` and `git submodule update --init --recursive`.
 
