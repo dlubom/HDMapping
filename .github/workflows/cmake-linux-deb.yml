@@ -56,7 +56,17 @@ jobs:
       working-directory: ${{github.workspace}}/build
       # Execute tests defined by the CMake configuration.
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-      run: ctest -C ${{env.BUILD_TYPE}}
+      run: ctest -C ${{env.BUILD_TYPE}} --no-tests=error --output-on-failure
+
+    - name: Test installed Debian package on clean Ubuntu
+      run: |
+        docker run --rm -v "$PWD/build:/packages:ro" ubuntu:24.04 sh -ec '
+          apt-get update
+          apt-get install -y --no-install-recommends /packages/*.deb
+          hdmapping-lidar_odometry_step_1 --help
+          hdmapping-multi_view_tls_registration_step_2 --help
+          hdmapping-multi_session_registration_step_3 --help
+        '
 
     - name: Upload Debian package as artifact
       uses: actions/upload-artifact@v4
