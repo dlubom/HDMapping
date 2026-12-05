@@ -277,8 +277,14 @@ else
 fi
 
 echo -e "${YELLOW}Step 6: Code signing bundle...${NC}"
-# Ad-hoc signing for local use
-codesign --force --deep --sign - "$BUNDLE_DIR" 2>/dev/null && echo "  ✓ Bundle signed (ad-hoc)" || echo "  ⚠ Signing failed (bundle may still work)"
+# install_name_tool invalidates the signatures on the copied Mach-O files.
+for binary in "$BUNDLE_DIR"/lib/*.dylib "$BUNDLE_DIR"/bin/*; do
+    [[ -f "$binary" && ! -L "$binary" ]] || continue
+    if [[ $(file -b "$binary") == *Mach-O* ]]; then
+        codesign --force --sign - "$binary"
+        codesign --verify --strict "$binary"
+    fi
+done
 
 echo ""
 echo -e "${GREEN}=====================================${NC}"
