@@ -420,13 +420,11 @@ void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryPa
             else
                 vqf.getQuat6D(quat);
             Eigen::Quaterniond d(quat[0], quat[1], quat[2], quat[3]);
-            Eigen::Affine3d t{ Eigen::Matrix4d::Identity() };
-            t.rotate(d);
 
             RawIMUData rawImuData{ timestamp_pair.first,
                                    { static_cast<double>(acc.x()), static_cast<double>(acc.y()), static_cast<double>(acc.z()) },
                                    { static_cast<double>(gyr.x()), static_cast<double>(gyr.y()), static_cast<double>(gyr.z()) } };
-            trajectory[timestamp_pair.first] = std::make_tuple(t.matrix(), timestamp_pair.second, rawImuData);
+            trajectory[timestamp_pair.first] = std::make_tuple(d, timestamp_pair.second, rawImuData);
 
             if (debugMsg)
             {
@@ -509,13 +507,11 @@ void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryPa
 
             FusionQuaternion quat = FusionAhrsGetQuaternion(&ahrs);
             Eigen::Quaterniond d{ quat.element.w, quat.element.x, quat.element.y, quat.element.z };
-            Eigen::Affine3d t{ Eigen::Matrix4d::Identity() };
-            t.rotate(d);
 
             RawIMUData rawImuData{ timestamp_pair.first,
                                    { static_cast<double>(acc.x()), static_cast<double>(acc.y()), static_cast<double>(acc.z()) },
                                    { static_cast<double>(gyr.x()), static_cast<double>(gyr.y()), static_cast<double>(gyr.z()) } };
-            trajectory[timestamp_pair.first] = std::make_tuple(t.matrix(), timestamp_pair.second, rawImuData);
+            trajectory[timestamp_pair.first] = std::make_tuple(d, timestamp_pair.second, rawImuData);
 
             if (debugMsg)
             {
@@ -581,11 +577,11 @@ bool compute_step_1(
     }
 
     std::vector<std::pair<double, double>> timestamps;
-    std::vector<Eigen::Affine3d> poses;
+    std::vector<Eigen::Quaterniond> orientations;
     std::vector<RawIMUData> raw_imu_data;
 
     timestamps.reserve(trajectory.size());
-    poses.reserve(trajectory.size());
+    orientations.reserve(trajectory.size());
     raw_imu_data.reserve(trajectory.size());
 
     for (const auto& [time, pose_tuple] : trajectory)
@@ -593,18 +589,18 @@ bool compute_step_1(
         if (time < timestamp_begin)
             continue;
 
-        poses.emplace_back(std::get<0>(pose_tuple));
+        orientations.emplace_back(std::get<0>(pose_tuple));
         timestamps.emplace_back(time, std::get<1>(pose_tuple));
         raw_imu_data.emplace_back(std::get<2>(pose_tuple));
     }
 
     timestamps.shrink_to_fit();
-    poses.shrink_to_fit();
+    orientations.shrink_to_fit();
     raw_imu_data.shrink_to_fit();
 
-    std::cout << "number of poses: " << poses.size() << std::endl;
+    std::cout << "number of poses: " << orientations.size() << std::endl;
 
-    if (poses.empty())
+    if (orientations.empty())
         return step_1_failed(
             params,
             "No trajectory poses after the initial points: the IMU data is missing or ends before the LiDAR data (" +
@@ -612,7 +608,7 @@ bool compute_step_1(
 
     int threshold = params.threshold_nr_poses;
 
-    const int n_iter = poses.size() / threshold;
+    const int n_iter = orientations.size() / threshold;
     worker_data.clear();
     worker_data.reserve(n_iter);
 
@@ -624,6 +620,7 @@ bool compute_step_1(
         fs::create_directories(wdp_cache); // with a cache location that does not exist yet
     }
 
+    size_t previous_end_idx = 0;
     for (size_t i = 0; i < n_iter; i++)
     {
         if (i % 50 == 0)
@@ -641,11 +638,11 @@ bool compute_step_1(
 
         for (size_t idx = start_idx; idx < end_idx; idx++)
         {
-            wd.intermediate_trajectory.emplace_back(poses[idx]);
-            wd.intermediate_trajectory_motion_model.emplace_back(poses[idx]);
+            wd.intermediate_trajectory.emplace_back(orientations[idx]);
+            wd.intermediate_trajectory_motion_model.push_back(wd.intermediate_trajectory.back());
             wd.intermediate_trajectory_timestamps.emplace_back(timestamps[idx]);
 
-            const TaitBryanPose tb = pose_tait_bryan_from_affine_matrix(poses[idx]);
+            const TaitBryanPose tb = pose_tait_bryan_from_affine_matrix(wd.intermediate_trajectory.back());
             // wd.imu_roll_pitch.emplace_back(tb.om, tb.fi);
             wd.imu_om_fi_ka.emplace_back(tb.om, tb.fi, tb.ka);
 
@@ -743,6 +740,12 @@ bool compute_step_1(
             worker_data.pop_back();
         else
         {
+            // Use the original AHRS endpoints, including across windows discarded for too few returns.
+            if (worker_data.size() > 1)
+                wd.imu_rotation_from_previous =
+                    (orientations[previous_end_idx].conjugate() * orientations[start_idx]).normalized().toRotationMatrix();
+            previous_end_idx = end_idx - 1;
+
             std::vector<Point3Di> intermediate_points;
 
             if (params.decimation > 0.0 && points.size() > 1000)

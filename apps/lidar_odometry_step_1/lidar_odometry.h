@@ -14,7 +14,7 @@
 #include <Core/export_laz.h>
 #include <Core/session.h>
 
-using Trajectory = std::map<double, std::tuple<Eigen::Matrix4d, double, RawIMUData>>;
+using Trajectory = std::map<double, std::tuple<Eigen::Quaterniond, double, RawIMUData>>;
 //! Per-file spans load_data reports when asked, e.g. for a Gantt chart of the session.
 struct InputFileSpans
 {

@@ -2,29 +2,9 @@
 
 #include "../output_folders.h"
 
-#include <chrono>
+#include "scratch_folder.h"
 
 namespace fs = std::filesystem;
-
-namespace
-{
-    // An empty folder under the system temporary folder, removed with everything in it when the test ends
-    struct ScratchFolder
-    {
-        fs::path path;
-        ScratchFolder()
-        {
-            const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-            path = fs::temp_directory_path() / ("hdmapping_test_output_folders_" + std::to_string(tick));
-            fs::create_directories(path);
-        }
-        ~ScratchFolder()
-        {
-            std::error_code ignored;
-            fs::remove_all(path, ignored);
-        }
-    };
-} // namespace
 
 TEST_CASE("resolve_cache_location: nothing set keeps the cache next to the data")
 {
