@@ -1733,6 +1733,7 @@ bool process_worker_step_1(
     {
         std::vector<Eigen::Affine3d> new_trajectory;
         Eigen::Affine3d current_node = prev_worker_data.intermediate_trajectory[prev_worker_data.intermediate_trajectory.size() - 1];
+        current_node.rotate(worker_data.imu_rotation_from_previous);
         new_trajectory.push_back(current_node);
 
         worker_data.intermediate_trajectory_prediction.push_back(current_node);
@@ -2653,6 +2654,8 @@ static bool compute_step_2_impl(
                 Eigen::Affine3d m_last = worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
                 auto tmp = worker_data[j].intermediate_trajectory;
 
+                if (!params.lidar_only_odometry)
+                    m_last.rotate(worker_data[j].imu_rotation_from_previous);
                 worker_data[j].intermediate_trajectory[0] = m_last;
 
                 for (int k = 1; k < tmp.size(); k++)
