@@ -12,12 +12,16 @@ project(lidar_odometry_step_1_tests)
 # them even though the tests never call those functions, core_no_gui for
 # Core/ndt.h & Core/hash_utils.h symbols, and vqf/Fusion/unordered_dense/
 # spdlog/UTL for the rest of lidar_odometry_utils.h's includes. Uses doctest,
-# same as shared/tests.
+# same as shared/tests. The IMU boundary test also links the real predictor and its
+# spill and run-report dependencies.
 add_executable(lidar_odometry_step_1_tests
     test_mlvx_calib.cpp
     test_lidar_gaps.cpp
     test_imu_load.cpp
+    test_imu_window_rotation.cpp
     ../lidar_odometry_utils.cpp
+    ../lidar_odometry_utils_optimizers.cpp
+    ../points_global_spill.cpp
     ../output_folders.cpp
     test_output_folders.cpp
 )
@@ -36,6 +40,7 @@ target_include_directories(lidar_odometry_step_1_tests PRIVATE
 
 target_link_libraries(lidar_odometry_step_1_tests PRIVATE
     core_no_gui
+    step1_run_report
     vqf
     Fusion
     unordered_dense::unordered_dense
