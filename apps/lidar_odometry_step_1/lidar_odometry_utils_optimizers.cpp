@@ -17,6 +17,18 @@ const double RAD_TO_DEG = 180.0f / M_PI;
 
 namespace
 {
+    Eigen::Matrix3d imu_rotation_between_windows(const WorkerData& previous, const WorkerData& current)
+    {
+        if (previous.imu_om_fi_ka.empty() || current.imu_om_fi_ka.empty())
+            return Eigen::Matrix3d::Identity();
+
+        const auto rotation = [](const Eigen::Vector3d& angles) -> Eigen::Matrix3d
+        {
+            return affine_matrix_from_pose_tait_bryan({ .om = angles.x(), .fi = angles.y(), .ka = angles.z() }).linear();
+        };
+        return rotation(previous.imu_om_fi_ka.back()).transpose() * rotation(current.imu_om_fi_ka.front());
+    }
+
     //! Structure holds block of Hessian from observations to be sumed
     struct Blocks
     {
@@ -1733,6 +1745,7 @@ bool process_worker_step_1(
     {
         std::vector<Eigen::Affine3d> new_trajectory;
         Eigen::Affine3d current_node = prev_worker_data.intermediate_trajectory[prev_worker_data.intermediate_trajectory.size() - 1];
+        current_node.rotate(imu_rotation_between_windows(prev_worker_data, worker_data));
         new_trajectory.push_back(current_node);
 
         worker_data.intermediate_trajectory_prediction.push_back(current_node);
@@ -2463,6 +2476,14 @@ static bool compute_step_2_impl(
             params.publish_processing_head(worker_data.front().intermediate_trajectory.front().translation());
         if (params.publish_trajectory)
             params.publish_trajectory(worker_data, true);
+        // Cache the AHRS increments before repeatedly propagating the remaining windows.
+        std::vector<Eigen::Matrix3d> imu_boundary_rotations;
+        if (!params.lidar_only_odometry)
+        {
+            imu_boundary_rotations.resize(worker_data.size());
+            for (size_t j = 1; j < worker_data.size(); ++j)
+                imu_boundary_rotations[j] = imu_rotation_between_windows(worker_data[j - 1], worker_data[j]);
+        }
         for (int i = 0; i < worker_data.size(); i++)
         {
             HDMAP_ZONE_BEGIN(before_iter, "before_iterations");
@@ -2653,6 +2674,8 @@ static bool compute_step_2_impl(
                 Eigen::Affine3d m_last = worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
                 auto tmp = worker_data[j].intermediate_trajectory;
 
+                if (!imu_boundary_rotations.empty())
+                    m_last.rotate(imu_boundary_rotations[j]);
                 worker_data[j].intermediate_trajectory[0] = m_last;
 
                 for (int k = 1; k < tmp.size(); k++)
