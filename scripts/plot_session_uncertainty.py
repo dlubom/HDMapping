@@ -28,9 +28,7 @@ def read_csv(path):
     """Returns a dict column name -> list of floats."""
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
-        names = reader.fieldnames
-        if names is None:
-            raise TypeError("CSV has no header")
+        names = reader.fieldnames or []
         columns = {name: [] for name in names}
         for row in reader:
             for name in names:
@@ -200,8 +198,8 @@ def main():
 
     if args.output:
         fig.savefig(args.output, dpi=150)
-        stem, dot, extension = args.output.rpartition(".")
-        time_output = f"{stem}_time.{extension}" if dot else f"{args.output}_time"
+        stem, extension = os.path.splitext(args.output)
+        time_output = f"{stem}_time{extension}"
         fig_time.savefig(time_output, dpi=150)
         print(f"saved {args.output} and {time_output}")
     else:

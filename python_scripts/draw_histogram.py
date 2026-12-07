@@ -70,6 +70,10 @@ def main():
                 print(f"Error: Columns {missing} missing from '{file_path}'. Skipping.")
                 continue
 
+            if df.empty:
+                print(f"Error: No histogram bins in '{file_path}'. Skipping.")
+                continue
+
             df["center"] = (df["Class start"] + df["Class end"]) / 2
             df["width"] = df["Class end"] - df["Class start"]
 
