@@ -25,7 +25,7 @@ FILE_EXTENSIONS = [
 ]
 
 
-def get_files(input_paths: list[str], extensions: list[str]):
+def get_files(input_paths: list[str], extensions: list[str]) -> list[str]:
     files = []
 
     for input_path in input_paths:
@@ -37,11 +37,19 @@ def get_files(input_paths: list[str], extensions: list[str]):
     return files
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        cwd=PROJECT_DIRECTORY,
+    )
 
 
-def main():
+def main() -> None:
     formatted_files = set(get_files(FILE_LOCATIONS, FILE_EXTENSIONS))
 
     formatted_files = {os.path.relpath(path, PROJECT_DIRECTORY) for path in formatted_files}
@@ -63,7 +71,7 @@ def main():
         print(result.stderr)
         sys.exit(result.returncode)
 
-    status = run(["git", "status", "--porcelain"])
+    status = run(["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"])
 
     if status.returncode != 0:
         print("ERROR: git status failed")
@@ -72,7 +80,9 @@ def main():
 
     changed_files = set()
 
-    for line in status.stdout.splitlines():
+    for line in status.stdout.split("\0"):
+        if not line:
+            continue
         path = line[3:]
         changed_files.add(os.path.normpath(path))
 
