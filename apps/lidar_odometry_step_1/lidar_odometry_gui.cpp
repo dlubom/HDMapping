@@ -17,6 +17,7 @@
 
 #include "lidar_odometry.h"
 #include "lidar_odometry_utils.h"
+#include "recording_source_factory.h"
 #include "render_cache.h"
 #include "trajectory_follow.h"
 
@@ -27,9 +28,11 @@
 #include <Core/raylib_utils.hpp>
 #include <Core/registration_plane_feature.h>
 #include <Core/session.h>
+#include <RaylibWidgets/PlatformKeys.h>
 
 #include "toml_io.h"
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -74,7 +77,7 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Help", "F1", "Show /
                                                          { "", "Shift + scroll", "Faster zoom in perspective view" },
                                                          { "", "Double left click", "Explore nearest trajectory point" },
                                                          { "", "Double right click", "Return to processing head" },
-                                                         { "Camera", "Ctrl + arrows", "Rotate camera" },
+                                                         { "Camera", SHORTCUT_CTRL " + arrows", "Rotate camera" },
                                                          { "", "Shift + arrows", "Pan camera" },
                                                          { "", "F / B", "Front / back view" },
                                                          { "", "L / R", "Left / right view" },
@@ -86,9 +89,9 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Help", "F1", "Show /
                                                          { "", "C", "Show / hide compass and ruler" },
                                                          { "", "X", "Show / hide axes" },
                                                          { "", "1-9", "Set point size" },
-                                                         { "Data", "Ctrl + O", "Load and process data when idle" },
+                                                         { "Data", SHORTCUT_CTRL " + O", "Load and process data when idle" },
                                                          { "Free exploration", "Shift + R", "Open rotation-center coordinates" },
-                                                         { "", "Ctrl + right/middle click", "Choose rotation center on Z=0" } };
+                                                         { "", SHORTCUT_CTRL " + right/middle click", "Choose rotation center on Z=0" } };
 
 namespace fs = std::filesystem;
 
@@ -203,6 +206,40 @@ bool pipelinePending = false;
 bool pendingCompute = true, pendingSave = true;
 std::string pendingFolder;
 void startPipeline(const std::string& folder, bool compute, bool save);
+void openData(const std::string& folder = "", bool compute = true, bool save = true);
+// What the next startPipeline() loads: a recording an options window already opened, or paths the kind opens in step1()
+std::shared_ptr<RecordingSource> pending_recording;
+std::shared_ptr<const RecordingSourceFactory> pending_kind;
+std::vector<fs::path> pending_paths;
+std::unique_ptr<RecordingSourceConfigUi> source_config_ui; //!< the open options window of a recording kind, if any
+std::string source_open_error;
+bool source_config_compute = true, source_config_save = true; //!< startPipeline arguments once the window opens the recording
+
+//! Folder a recording given as paths is named after: the folder itself, or the folder of the first file.
+static fs::path recording_folder(const std::vector<fs::path>& paths)
+{
+    if (paths.empty())
+        return {};
+    return fs::is_directory(paths.front()) ? paths.front() : paths.front().parent_path();
+}
+
+//! Progress bars of load_data: the IMU read, then the point chunks.
+static void load_progress_gui()
+{
+    const auto progress = params.load_progress;
+    if (!progress)
+        return;
+    const float imu = static_cast<float>(progress->imu.load());
+    char text[64];
+    std::snprintf(text, sizeof(text), "IMU data %.0f %%", imu * 100.0f);
+    ImGui::ProgressBar(imu, ImVec2(400.0f, 0.0f), text);
+    const size_t total = progress->chunks_total.load();
+    if (total == 0)
+        return;
+    const size_t done = std::min(progress->chunks_done.load(), total);
+    std::snprintf(text, sizeof(text), "Point clouds %zu / %zu", done, total);
+    ImGui::ProgressBar(static_cast<float>(done) / static_cast<float>(total), ImVec2(400.0f, 0.0f), text);
+}
 
 static void resources_gui()
 {
@@ -694,38 +731,49 @@ Eigen::Vector3d GLWidgetGetOGLPos(int x, int y, const ObservationPicking& observ
 void step1(const std::string& input_folder_name, const std::atomic<bool>& loPause)
 {
     trajectory_points_dirty = true;
-    std::vector<std::string> input_file_names;
+    // a recording opened by an options window, or the paths its kind opens here
+    std::shared_ptr<RecordingSource> recording = std::exchange(pending_recording, nullptr);
+    const auto kind = std::exchange(pending_kind, nullptr);
+    const auto paths = std::exchange(pending_paths, {});
 
-    std::cout << "Selected folder: '" << input_folder_name << std::endl;
+    std::cout << "Selected recording: '" << input_folder_name << "'" << std::endl;
+    check_output_folders(input_folder_name, params.session_cache_choice); // before anything is loaded
 
-    if (fs::exists(input_folder_name))
+    std::string error;
+    if (!recording && kind)
     {
         RunReport::Scope discovery(params.run_report.get(), RunReport::Stage::Loading);
-        for (const auto& entry : fs::directory_iterator(input_folder_name))
-            if (entry.is_regular_file())
-                input_file_names.push_back(entry.path().string());
-
+        std::cout << "Opening as " << kind->name() << std::endl;
+        recording = kind->open(paths, error);
         discovery.finish();
-        if (load_data(input_file_names, params, pointsPerFile, imu_data, full_debug_messages))
+    }
+
+    bool loaded = false;
+    if (recording)
+    {
+        InputFileSpans spans;
+        loaded = load_data(recording, params, pointsPerFile, imu_data, spans);
+        if (loaded)
+            working_directory = recording->workingDirectory().string();
+    }
+    if (loaded)
+    {
+        calculate_trajectory(trajectory, imu_data, params, full_debug_messages);
+        if (compute_step_1(pointsPerFile, params, trajectory, worker_data, loPause))
         {
-            working_directory = fs::path(input_file_names[0]).parent_path().string();
-            calculate_trajectory(trajectory, imu_data, params, full_debug_messages);
-            if (compute_step_1(pointsPerFile, params, trajectory, worker_data, loPause))
-            {
-                release_raw_clouds(pointsPerFile, params); // nothing after step 1 reads them
-                step_1_done = true;
-                publish_trajectory_preview(worker_data, true);
-            }
-            else
-                std::cerr << "Lidar odometry step 1 failed (see the messages above)" << std::endl;
+            release_raw_clouds(pointsPerFile, params); // nothing after step 1 reads them
+            step_1_done = true;
+            publish_trajectory_preview(worker_data, true);
         }
         else
-        {
-            std::string message_info = "Problem with loading data from folder '" + input_folder_name +
-                "' (Pease check if folder exists). Program will close once You click OK!!!";
-            std::cout << message_info << std::endl;
-            throw std::runtime_error("Input data loading failed: " + input_folder_name);
-        }
+            std::cerr << "Lidar odometry step 1 failed (see the messages above)" << std::endl;
+    }
+    else
+    {
+        std::string message_info = "Problem with loading data from '" + input_folder_name + "'" + (error.empty() ? "" : ": " + error) +
+            ". Program will close once You click OK!!!";
+        std::cout << message_info << std::endl;
+        throw std::runtime_error("Input data loading failed: " + input_folder_name + (error.empty() ? "" : ": " + error));
     }
 }
 
@@ -867,6 +915,27 @@ void settings_gui()
                 params.threshold_nr_poses = 1;
             }
 
+            ImGui::SetNextItemWidth(ImGuiNumberWidth);
+            ImGui::InputDouble("IMU target rate [Hz]", &params.imu_target_rate_hz, 0.0, 0.0, "%.1f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "> 0: average the IMU samples to this rate during load (one trajectory node per sample),\n"
+                    "e.g. 207 for the 1451 Hz Murata IMU; -1: use every sample. Applies on Load data.");
+
+            double imu_offset[4] = { params.imu_offset_qw, params.imu_offset_qx, params.imu_offset_qy, params.imu_offset_qz };
+            ImGui::SetNextItemWidth(ImGuiNumberWidth * 2);
+            if (ImGui::InputScalarN("IMU offset quaternion (w x y z)", ImGuiDataType_Double, imu_offset, 4, nullptr, nullptr, "%.4f"))
+            {
+                params.imu_offset_qw = imu_offset[0];
+                params.imu_offset_qx = imu_offset[1];
+                params.imu_offset_qy = imu_offset[2];
+                params.imu_offset_qz = imu_offset[3];
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "rotation from the IMU frame to the lidar frame applied to the IMU readings during load,\n"
+                    "e.g. 0.7071 0 0 0.7071 for an IMU turned +90 deg about z; 1 0 0 0: unchanged. Applies on Load data.");
+
             ImGui::NewLine();
         }
 
@@ -878,6 +947,10 @@ void settings_gui()
             ImGui::End();
             return;
         }
+
+        ImGui::Checkbox("Skip first file", &params.skip_first_file);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("drop the points of the first LAZ file during load (its IMU data is kept)");
 
         ImGui::PushItemWidth(ImGuiNumberWidth);
         ImGui::InputDouble("Filter threshold XY inner [m]", &params.filter_threshold_xy_inner, 0.0, 0.0, "%.3f");
@@ -1023,6 +1096,11 @@ void settings_gui()
                 ImGui::SetTooltip(
                     "Predict each window's rotation and translation from the previous one (constant velocity) instead of from "
                     "the IMU. For recordings without a usable IMU, e.g. a synthetic stationary one.");
+            ImGui::Checkbox("Uniform point timestamps", &params.use_uniform_point_timestamps);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "On: overwrite each window's point timestamps with evenly spaced times between its first and last node.\n"
+                    "Off: keep the lidar's own timestamps, better when its point rate is uneven (e.g. Hesai no-return sectors).");
             ImGui::Checkbox("Use IMU preintegration", &params.use_imu_preintegration);
             if (params.use_imu_preintegration)
             {
@@ -1216,9 +1294,7 @@ void settings_gui()
         {
             if (ImGui::Button("Load data"))
             {
-                const auto folder = mandeye::fd::SelectFolder("Select Mandeye data folder");
-                if (!folder.empty())
-                    startPipeline(folder, false, false);
+                openData("", false, false);
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(
@@ -1872,13 +1948,47 @@ void progress_window()
     ImGui::End();
 }
 
-//! folder: Mandeye data folder to process; empty asks for one with a folder dialog.
+//! Hands paths to the recording kind that reads them: its options window when it has one, otherwise the pipeline, which
+//! opens them in the worker.
+void openRecording(const std::vector<fs::path>& paths, bool compute = true, bool save = true)
+{
+    if (paths.empty())
+        return;
+    const auto kind = RecordingSourceFactory::find(paths);
+    if (!kind)
+    {
+        std::lock_guard lock(completionMutex);
+        completionMessage =
+            "No recording kind reads '" + paths.front().string() + "'" + (paths.size() > 1 ? " and the other dropped paths" : "");
+        return;
+    }
+    if (auto ui = kind->configure(paths))
+    {
+        source_open_error.clear();
+        source_config_ui = std::move(ui);
+        source_config_compute = compute;
+        source_config_save = save;
+        return;
+    }
+    pending_kind = kind;
+    pending_paths = paths;
+    startPipeline(recording_folder(paths).string(), compute, save);
+}
+
+//! folder: recording folder to process; empty asks for one with a folder dialog.
 //! Loading and processing share one owned worker; drawing is suspended only during initial preparation.
-void openData(const std::string& folder = "")
+void openData(const std::string& folder, bool compute, bool save)
 {
     const std::string input_folder_name = folder.empty() ? mandeye::fd::SelectFolder("Select Mandeye data folder") : folder;
     if (!input_folder_name.empty())
-        startPipeline(input_folder_name, true, true);
+        openRecording({ fs::path(input_folder_name) }, compute, save);
+}
+
+//! Asks for recording files of any registered kind and opens them.
+void openRecordingFiles()
+{
+    const auto files = mandeye::fd::OpenFileDialog("Select recording", RecordingSourceFactory::fileFilters(), true);
+    openRecording(std::vector<fs::path>(files.begin(), files.end()));
 }
 
 void startPipeline(const std::string& folder, bool compute, bool save)
@@ -1889,6 +1999,28 @@ void startPipeline(const std::string& folder, bool compute, bool save)
     pendingCompute = compute;
     pendingSave = save;
     pipelinePending = true;
+}
+
+//! Options window of the recording kind being opened; its Open button starts the pipeline.
+static void source_config_window()
+{
+    bool open = true;
+    ImGui::Begin(source_config_ui->title().c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize);
+    if (source_config_ui->draw())
+    {
+        auto source = source_config_ui->open(source_open_error);
+        if (source)
+        {
+            pending_recording = std::move(source);
+            startPipeline(pending_recording->workingDirectory().string(), source_config_compute, source_config_save);
+            open = false;
+        }
+    }
+    if (!source_open_error.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", source_open_error.c_str());
+    ImGui::End();
+    if (!open)
+        source_config_ui.reset();
 }
 
 static void launchPipeline(const std::string& folder, bool compute, bool save)
@@ -1915,6 +2047,7 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
         if (params.run_report && !params.working_directory_cache.empty())
             remove_cache(params);
         params.run_report = std::make_shared<RunReport>(folder, params.points_global_spill_directory, "gui");
+        params.load_progress = std::make_shared<LoadProgress>();
         step_1_done = step_2_done = false;
         calculations_failed = false;
         pendingLoadFolder = folder;
@@ -1968,6 +2101,8 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
                 }
             } catch (const std::exception& error)
             {
+                // Loading a folder starts a new run report, so its errors are this run's reasons for the failure.
+                const auto reasons = params.run_report && !folder.empty() ? params.run_report->errors() : std::vector<std::string>{};
                 if (params.run_report)
                 {
                     params.run_report->fail(error.what());
@@ -1975,10 +2110,13 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
                 }
                 std::lock_guard lock(completionMutex);
                 completionMessage = std::string("Operation failed: ") + error.what();
+                for (const auto& reason : reasons)
+                    completionMessage += "\n" + reason;
                 try
                 {
                     const fs::path input = folder.empty() ? fs::path(working_directory) : fs::path(folder);
-                    if (fs::is_directory(input))
+                    // a folder that is not writable gets no failure report: the popup is the report
+                    if (!dynamic_cast<const NotWritableError*>(&error) && fs::is_directory(input))
                     {
                         const auto output = get_next_result_path(input.string());
                         if (save_failed_run_report(params, output, error.what()))
@@ -2005,23 +2143,30 @@ bool step1(
     std::vector<WorkerData>& worker_data,
     const std::atomic<bool>& loPause)
 {
-    params.run_report = std::make_shared<RunReport>(folder, params.points_global_spill_directory, "cli");
-    std::vector<std::string> input_file_names;
+    // any registered recording kind, opened with its default options (the GUI lets the user choose them)
+    const std::vector<fs::path> paths{ fs::path(folder) };
+    params.run_report = std::make_shared<RunReport>(recording_folder(paths), params.points_global_spill_directory, "cli");
+    check_output_folders(recording_folder(paths), params.session_cache_choice); // before anything is loaded
     RunReport::Scope discovery(params.run_report.get(), RunReport::Stage::Loading);
 
-    for (const auto& entry : fs::directory_iterator(folder))
+    const auto kind = RecordingSourceFactory::find(paths);
+    if (!kind)
     {
-        if (!entry.is_directory())
-        {
-            std::cout << entry.path() << std::endl;
-            input_file_names.push_back(entry.path().string());
-        }
+        std::cerr << "No recording kind reads '" << folder << "'" << std::endl;
+        return false;
     }
-
+    std::string error;
+    const auto source = kind->open(paths, error);
     discovery.finish();
-    if (load_data(input_file_names, params, pointsPerFile, imu_data, full_debug_messages))
+    if (!source)
     {
-        working_directory = fs::path(input_file_names[0]).parent_path().string();
+        std::cerr << "Cannot read '" << folder << "' as " << kind->name() << ": " << error << std::endl;
+        return false;
+    }
+    InputFileSpans spans;
+    if (load_data(source, params, pointsPerFile, imu_data, spans))
+    {
+        working_directory = source->workingDirectory().string();
         calculate_trajectory(trajectory, imu_data, params, full_debug_messages);
         if (!compute_step_1(pointsPerFile, params, trajectory, worker_data, loPause))
             return false;
@@ -2062,6 +2207,49 @@ bool confirm_close()
     return false;
 }
 
+//! Menu bar entry next to "Load & process scanning": shows where the cache goes and picks another location for this
+//! session. The menu bar is hidden during a run, so the location cannot change under one.
+static void cache_location_menu()
+{
+    const CacheLocation location = current_cache_location({}, params.session_cache_choice);
+    const char* kind = location.kind == CacheKind::DataFolder ? "data folder"
+        : location.kind == CacheKind::SystemTemp              ? "system temp"
+                                                              : "custom";
+    const std::string title = std::string("Cache: ") + kind + "###cache_location";
+    if (ImGui::BeginMenu(title.c_str()))
+    {
+        ImGui::TextDisabled("Where step 1 keeps its intermediate files (%s)", cache_source_label(location.source));
+        if (location.kind == CacheKind::DataFolder)
+            ImGui::TextUnformatted("Next to the data: <data folder>/cache_<time>_<process id>");
+        else
+        {
+            const std::u8string base = location.base.u8string();
+            ImGui::TextUnformatted(std::string(base.begin(), base.end()).c_str());
+            std::error_code error;
+            const auto space = fs::space(location.base, error);
+            if (error)
+                ImGui::TextDisabled("Free space unknown (%s)", error.message().c_str());
+            else
+                ImGui::Text("Free: %.1f GiB", static_cast<double>(space.available) / (1024.0 * 1024.0 * 1024.0));
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Data folder", nullptr, location.kind == CacheKind::DataFolder))
+            params.session_cache_choice = CacheChoice{ CacheKind::DataFolder, {} };
+        if (ImGui::MenuItem("System temporary folder", nullptr, location.kind == CacheKind::SystemTemp))
+            params.session_cache_choice = CacheChoice{ CacheKind::SystemTemp, {} };
+        if (ImGui::MenuItem("Custom folder...", nullptr, location.kind == CacheKind::Custom))
+        {
+            const std::string folder = mandeye::fd::SelectFolder("Select the cache location");
+            if (!folder.empty())
+                params.session_cache_choice = CacheChoice{ CacheKind::Custom, fs::path(folder) };
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Cache location for intermediate files (gigabytes for long recordings). Set HD_MAPPING_CACHE_DIR to change the default.");
+}
+
 //! The detached run thread can't be joined and still uses the globals, so the process ends
 //! without destructors, after removing the cache the parked (or finished) run no longer reads.
 static void quit_abandoned_run()
@@ -2081,6 +2269,48 @@ static void quit_abandoned_run()
     }
     remove_cache(params);
     std::_Exit(0);
+}
+
+//! UTF-8 form of a path, for ImGui labels and toml++ (which widens UTF-8 on Windows).
+static std::string path_utf8(const fs::path& path)
+{
+    const std::u8string utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+//! Folder with the user's own parameter presets: %APPDATA%\hdmapping on Windows, $XDG_CONFIG_HOME/hdmapping or
+//! ~/.config/hdmapping elsewhere. Empty if neither variable is set.
+static fs::path user_presets_directory()
+{
+#ifdef _WIN32
+    if (const wchar_t* app_data = _wgetenv(L"APPDATA"); app_data && *app_data)
+        return fs::path(app_data) / "hdmapping";
+#else
+    if (const char* xdg_config = std::getenv("XDG_CONFIG_HOME"); xdg_config && *xdg_config)
+        return fs::path(xdg_config) / "hdmapping";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return fs::path(home) / ".config" / "hdmapping";
+#endif
+    return {};
+}
+
+//! The .toml files in @p directory, sorted by name. Empty if the folder is missing or unreadable.
+static std::vector<fs::path> list_user_presets(const fs::path& directory)
+{
+    std::vector<fs::path> presets;
+    try
+    {
+        if (directory.empty() || !fs::is_directory(directory))
+            return presets;
+        for (const auto& entry : fs::directory_iterator(directory))
+            if (entry.is_regular_file() && entry.path().extension() == ".toml")
+                presets.push_back(entry.path());
+    } catch (const fs::filesystem_error& error)
+    {
+        std::cerr << "User presets: " << error.what() << std::endl;
+    }
+    std::sort(presets.begin(), presets.end());
+    return presets;
 }
 
 void display()
@@ -2103,6 +2333,7 @@ void display()
         if (ImGui::SmallButton("Controls / Help (F1)"))
             info_gui = true;
         ImGui::Text("Loading and preparing: %s", pendingLoadFolder.c_str());
+        load_progress_gui();
         recording_span_gui();
         resources_gui();
         ImGui::End();
@@ -2141,6 +2372,9 @@ void display()
     ImGuiIO& io = ImGui::GetIO();
     rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
 
+    // every frame, so the colour from the defaults, a preset or a loaded TOML shows from the start, not only after
+    // the View menu's picker has been opened
+    bg_color = params.clear_color;
     ClearBackground(ColorFromNormalized(Vector4{ bg_color.x * bg_color.w, bg_color.y * bg_color.w, bg_color.z * bg_color.w, bg_color.w }));
     rlEnableDepthTest();
 
@@ -2349,15 +2583,10 @@ void display()
 
     view_kbd_shortcuts();
 
-    // Drag and drop: a Mandeye data folder, or any file in one, is processed like "Load & process scanning".
+    // Drag and drop: the dropped files and folders go to the recording kind that reads them (see openRecording)
     const auto dropped = takeDroppedFiles();
     if (!dropped.empty() && !loRunning && !pipelinePending)
-    {
-        fs::path folder(dropped[0]);
-        if (!fs::is_directory(folder))
-            folder = folder.parent_path();
-        openData(folder.string());
-    }
+        openRecording(std::vector<fs::path>(dropped.begin(), dropped.end()));
 
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && !loRunning && !pipelinePending)
     {
@@ -2457,6 +2686,54 @@ void display()
                         "--stationary-imu): each window's rotation and translation are predicted from the previous window instead of "
                         "from the IMU.");
 
+                ImGui::Separator();
+                // User presets: parameter .toml files in the user's config folder, re-read each time the menu opens.
+                static fs::path user_presets_dir;
+                static std::vector<fs::path> user_presets;
+                static fs::path last_user_preset; // checked while lastPar == -1
+                if (ImGui::IsWindowAppearing())
+                {
+                    user_presets_dir = user_presets_directory();
+                    user_presets = list_user_presets(user_presets_dir);
+                }
+                for (const auto& preset : user_presets)
+                {
+                    const std::string preset_path = path_utf8(preset);
+                    if (ImGui::MenuItem(path_utf8(preset.stem()).c_str(), nullptr, lastPar == -1 && preset == last_user_preset))
+                    {
+                        try
+                        {
+                            TomlIO toml_io;
+                            if (toml_io.LoadParametersFromTomlFile(preset_path, params))
+                            {
+                                lastPar = -1;
+                                last_user_preset = preset;
+                                std::cout << "Parameters loaded from user preset: " << preset_path << std::endl;
+                            }
+                            else
+                                std::cerr << "Failed to load user preset: " << preset_path << std::endl;
+                        } catch (const std::exception& e)
+                        {
+                            std::cerr << "Error loading user preset " << preset_path << ": " << e.what() << std::endl;
+                        }
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", preset_path.c_str());
+                }
+                if (user_presets.empty())
+                {
+                    ImGui::MenuItem("No user presets", nullptr, false, false);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    {
+                        if (user_presets_dir.empty())
+                            ImGui::SetTooltip("User config folder is unknown (no APPDATA / HOME)");
+                        else
+                            ImGui::SetTooltip(
+                                "Save parameters (Parameters > Save parameters) as .toml files in\n%s\nto list them here",
+                                path_utf8(user_presets_dir).c_str());
+                    }
+                }
+
                 ImGui::EndMenu();
             }
             if (ImGui::IsItemHovered())
@@ -2499,6 +2776,9 @@ void display()
                     ImGui::SetTooltip("Save calibrated points from first laz file in 'calibrationValidation.asc' file");
                 ImGui::SetNextItemWidth(ImGuiNumberWidth);
                 ImGui::InputInt("Number of calibration validation points", &params.calibration_validation_points);
+                ImGui::MenuItem("Save preview point clouds", nullptr, &params.save_preview_point_clouds);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Save the points of every 100th processing step to the 'preview' folder (temp_point_cloud_<n>.laz)");
 
                 ImGui::Separator();
                 if (ImGui::BeginMenu("Ablation study"))
@@ -2539,7 +2819,21 @@ void display()
 
                 if (ImGui::MenuItem("Save parameters"))
                 {
+                    // Open the dialog in the user presets folder, so saved files show up in the Presets menu. The other
+                    // dialogs keep opening where they did before.
+                    const std::string previous_location_hint = mandeye::fd::GetLastLocationHint();
+                    if (const fs::path presets_dir = user_presets_directory(); !presets_dir.empty())
+                    {
+                        std::error_code error;
+                        fs::create_directories(presets_dir, error);
+                        if (error)
+                            std::cerr << "Cannot create user presets folder " << path_utf8(presets_dir) << ": " << error.message()
+                                      << std::endl;
+                        else
+                            mandeye::fd::SetLastLocationHint(path_utf8(presets_dir));
+                    }
                     auto output_file_name = mandeye::fd::SaveFileDialog("Save parameters file", mandeye::fd::Toml_filter, ".toml");
+                    mandeye::fd::SetLastLocationHint(previous_location_hint);
                     std::cout << "Parameters file to save: '" << output_file_name << "'" << std::endl;
 
                     if (!output_file_name.empty())
@@ -2566,7 +2860,17 @@ void display()
             if (ImGui::Button("Load & process scanning"))
                 openData();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Select folder from where to load data and start processing (Ctrl+O), or drop the folder on the window");
+                ImGui::SetTooltip(
+                    "Select folder from where to load data and start processing (" SHORTCUT_CTRL "+O), or drop the folder on the window");
+
+            cache_location_menu();
+
+            ImGui::SameLine();
+            if (ImGui::Button("Load & process recording files"))
+                openRecordingFiles();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "Select the files of a recording (e.g. a ROS1 bag or an MCAP file), set its options and start processing");
 
             ImGui::SameLine();
             ImGui::Dummy(ImVec2(20, 0));
@@ -2614,8 +2918,6 @@ void display()
                 ImGui::Text("Colors:");
 
                 ImGui::ColorEdit3("Background", (float*)&params.clear_color, ImGuiColorEditFlags_NoInputs);
-
-                bg_color = params.clear_color;
 
                 ImGui::Separator();
 
@@ -2736,6 +3038,9 @@ void display()
         settings_gui();
     }
 
+    if (!loRunning && source_config_ui)
+        source_config_window();
+
     if (loRunning)
         progress_window();
 
@@ -2793,14 +3098,18 @@ int main(int argc, char* argv[])
                       << "USAGE:\n"
                       << std::filesystem::path(argv[0]).stem().string() << " <input_folder> <parameter_file> <output_folder> /?\n"
                       << std::filesystem::path(argv[0]).stem().string() << " <input_folder>\n"
+                      << std::filesystem::path(argv[0]).stem().string() << " --gui [<input>...]\n"
                       << std::filesystem::path(argv[0]).stem().string() << " --dump-default-params <file.toml>\n\n"
                       << "where\n"
-                      << "   <input_folder>       Path where scan files are located (*.csv, *.laz, *.sn)\n"
+                      << "   <input_folder>       Path where scan files are located (*.csv, *.laz, *.sn), or a ROS1 bag\n"
+                      << "                        (*.bag) / MCAP file (*.mcap) with one lidar and one IMU topic\n"
                       << "   <parameter_file>     Path to TOML parameter file (*.toml)\n"
                       << "   <output_folder>      Path where processed session should be stored\n"
                       << "                        (with <input_folder> alone, default parameters are used and the\n"
                       << "                        session is stored in the next free <input_folder>/lio_result_N,\n"
                       << "                        as the GUI does)\n"
+                      << "   --gui [<input>...]   Open the GUI even with inputs given; the inputs (folders, files,\n"
+                      << "                        bags) open as if dropped on the window\n"
                       << "   --dump-default-params <file.toml>\n"
                       << "                        Write the default parameters to <file.toml> and exit\n"
                       << "   -h, /h, --help, /?   Show this help and exit\n\n";
@@ -2835,11 +3144,30 @@ int main(int argc, char* argv[])
             }
         }
 
-        if (argc == 2) // running from command line
+        // --gui opens the GUI whatever else is given; the remaining arguments are recordings to open in it
+        std::vector<char*> gui_args{ argv[0] };
+        bool force_gui = false;
+        for (int i = 1; i < argc; ++i)
+        {
+            if (std::string(argv[i]) == "--gui")
+                force_gui = true;
+            else
+                gui_args.push_back(argv[i]);
+        }
+        if (force_gui)
+        {
+            argc = static_cast<int>(gui_args.size());
+            gui_args.push_back(nullptr);
+            argv = gui_args.data();
+        }
+
+        if (argc == 2 && !force_gui) // running from command line
         {
             auto path = fs::path(argv[1]);
-            if (is_directory(path))
+            if (RecordingSourceFactory::find({ path }))
             {
+                // results and failure reports go next to a bag file, or into the data folder
+                const fs::path input_dir = is_directory(path) ? path : path.parent_path();
                 std::string working_directory;
                 std::vector<WorkerData> worker_data;
 
@@ -2851,7 +3179,7 @@ int main(int argc, char* argv[])
                     !step2(worker_data, params, loPause))
                 {
                     std::cerr << "Lidar odometry failed: no point-cloud results saved" << std::endl;
-                    save_failed_run_report(params, get_next_result_path(path.string()), "Loading/preparation/odometry failed");
+                    save_failed_run_report(params, get_next_result_path(input_dir.string()), "Loading/preparation/odometry failed");
                     remove_cache(params);
                     return 1;
                 }
@@ -2876,7 +3204,7 @@ int main(int argc, char* argv[])
                 std::cout << "Results and run report saved to: '" << result_dir.string() << "'\n";
             }
         }
-        else if (argc == 4) // runnning from command line with custom params
+        else if (argc == 4 && !force_gui) // runnning from command line with custom params
         {
             // Load parameters from file using original TomlIO class
             TomlIO toml_io;
@@ -2917,6 +3245,8 @@ int main(int argc, char* argv[])
             params.publish_processing_head = publish_processing_head;
             initGL(&argc, argv, winTitle, display, mouse);
             trajectory_renderer.init();
+            if (force_gui && argc > 1)
+                openRecording(std::vector<fs::path>(argv + 1, argv + argc));
 
 #ifdef _WIN32
             InitTaskbarProgress();
