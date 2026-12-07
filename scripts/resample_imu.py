@@ -20,9 +20,11 @@ IMU files resampled; the input is never modified.
 """
 
 import argparse
+import math
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 TIME_COLUMNS = ("timestamp", "timestampUnix")
@@ -32,8 +34,24 @@ ID_COLUMN = "imuId"
 def read_csv(path):
     with open(path) as f:
         header = f.readline().split()
-        rows = [line.split() for line in f if line.strip()]
+        rows = []
+        for number, line in enumerate(f, 2):
+            row = line.split()
+            if not row:
+                continue
+            if len(row) != len(header):
+                raise ValueError(f"{path}:{number}: expected {len(header)} columns, got {len(row)}")
+            rows.append(row)
     return header, rows
+
+
+def _period_ns(rate_hz):
+    if not math.isfinite(rate_hz) or rate_hz <= 0 or not math.isfinite(1e9 / rate_hz):
+        raise ValueError("rate must be finite and positive with a representable period")
+    period = round(1e9 / rate_hz)
+    if period == 0:
+        raise ValueError("rate gives a zero nanosecond period")
+    return period
 
 
 def resample_series(files, rate_hz):
@@ -41,30 +59,27 @@ def resample_series(files, rate_hz):
 
     Returns {path: (header, rows)} with each output row assigned to the file
     that held the first sample of its window."""
-    period_ns = round(1e9 / rate_hz)
+    period_ns = _period_ns(rate_hz)
     header = None
-    samples = []  # (timestamp_ns, file_index, row)
+    groups = {}  # IMU id -> (timestamp_ns, file_index, row) samples
     for i, path in enumerate(files):
         h, rows = read_csv(path)
         if header is None:
             header = h
         elif h != header:
             sys.exit(f"error: '{path}' has columns {h}, expected {header}")
-        samples.extend((int(r[0]), i, r) for r in rows)
+        id_col = header.index(ID_COLUMN) if ID_COLUMN in header else None
+        for row in rows:
+            imu_id = row[id_col] if id_col is not None else None
+            groups.setdefault(imu_id, []).append((int(row[0]), i, row))
 
     out = {path: (header or [], []) for path in files}
-    if not samples or header is None:
+    if header is None or not groups:
         return out
 
     ts_cols = [header.index(c) for c in TIME_COLUMNS if c in header]
     id_col = header.index(ID_COLUMN) if ID_COLUMN in header else None
     value_cols = [c for c in range(len(header)) if c not in ts_cols and c != id_col]
-
-    # Group by IMU id (several IMUs may share one file), then by time window.
-    groups = {}
-    for s in samples:
-        imu_id = s[2][id_col] if id_col is not None else None
-        groups.setdefault(imu_id, []).append(s)
 
     for group in groups.values():
         group.sort(key=lambda s: s[0])
@@ -91,17 +106,29 @@ def resample_series(files, rate_hz):
 
 def input_rate(files):
     """Sample rate per IMU, in Hz."""
-    stamps = []
-    ids = set()
+    return _input_stats(files)[0]
+
+
+def _input_stats(files):
+    # Each head has its own sampling intervals, even when their clocks overlap.
+    spans = {}
+    count = 0
     for path in files:
         header, rows = read_csv(path)
         id_col = header.index(ID_COLUMN) if ID_COLUMN in header else None
-        stamps.extend(int(r[0]) for r in rows)
-        ids.update(r[id_col] for r in rows if id_col is not None)
-    if len(stamps) < 2 or stamps[0] == stamps[-1]:
-        return None
-    stamps.sort()
-    return (len(stamps) - 1) / max(len(ids), 1) / ((stamps[-1] - stamps[0]) / 1e9)
+        count += len(rows)
+        for row in rows:
+            timestamp = int(row[0])
+            imu_id = row[id_col] if id_col is not None else None
+            span = spans.get(imu_id)
+            if span is None:
+                spans[imu_id] = [timestamp, timestamp]
+            else:
+                span[0] = min(span[0], timestamp)
+                span[1] = max(span[1], timestamp)
+    duration = sum(last - first for first, last in spans.values())
+    rate = (count - len(spans)) * 1e9 / duration if duration else None
+    return rate, count
 
 
 def write_csv(path, header, rows):
@@ -128,14 +155,16 @@ def find_series(folder):
         series.append(mandeye)
     for sub in sorted(p for p in folder.iterdir() if p.is_dir()):
         csvs = sorted(p for p in sub.glob("*.csv") if p.is_file())
-        if csvs and read_csv(csvs[0])[0][:1] == ["timestamp"]:
-            series.append(csvs)
+        if csvs:
+            with csvs[0].open() as f:
+                if f.readline().split()[:1] == ["timestamp"]:
+                    series.append(csvs)
     return series
 
 
 def process(series, rate_hz, out_path_for):
     for files in series:
-        rate_in = input_rate(files)
+        rate_in, n_in = _input_stats(files)
         name = files[0].parent.name if len(files) == 1 else f"{files[0].parent.name}/{files[0].name}.."
         if rate_in is None:
             print(f"{name}: no data, copied as is")
@@ -148,10 +177,9 @@ def process(series, rate_hz, out_path_for):
                 link_or_copy(f, out_path_for(f))
             continue
         result = resample_series(files, rate_hz)
-        n_in = n_out = 0
+        n_out = 0
         for f in files:
             header, rows = result[f]
-            n_in += len(read_csv(f)[1])
             n_out += len(rows)
             write_csv(out_path_for(f), header, rows)
         print(f"{name}: {len(files)} file(s), {rate_in:.0f} Hz -> {rate_hz} Hz, {n_in} -> {n_out} rows")
@@ -166,8 +194,10 @@ def main():
     parser.add_argument("--rate", type=float, default=200.0, help="output rate in Hz (default: 200)")
     args = parser.parse_args()
 
-    if args.rate <= 0:
-        sys.exit("error: --rate must be positive")
+    try:
+        _period_ns(args.rate)
+    except ValueError as error:
+        sys.exit(f"error: --{error}")
     rate_hz = int(args.rate) if args.rate.is_integer() else args.rate
 
     if len(args.inputs) == 1 and args.inputs[0].is_dir():
@@ -205,7 +235,18 @@ def main():
         dst = args.output.resolve()
         if any(f.parent == dst for f in files):
             sys.exit("error: output folder must differ from the input files' folder")
-        process([files], rate_hz, lambda f: dst / f.name)
+        dst.mkdir(parents=True, exist_ok=True)
+        # Replacing each directory entry preserves raw inputs linked by an earlier run.
+        with tempfile.TemporaryDirectory(dir=dst) as staging:
+            paths = {f: Path(staging) / f.name / "data" for f in files}
+            for f in files:
+                try:
+                    paths[f].parent.mkdir()
+                except FileExistsError:
+                    sys.exit(f"error: input filenames collide in the output folder: {f.name}")
+            process([files], rate_hz, paths.__getitem__)
+            for f in files:
+                paths[f].replace(dst / f.name)
         print(f"output: {dst}")
 
 
