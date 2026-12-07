@@ -100,9 +100,10 @@ def test_no_input(tmp_path):
 @pytest.mark.parametrize(
     ("first", "last", "seconds"),
     [
-        ("", "5000000000", 0),
+        ("", "5000000000", 3),
         ("bad", "5000000000", 0),
-        ("0", "", 0),
+        ("timestamp-corrupt", "5000000000", 0),
+        ("0", "", 2),
         ("0", "bad", 0),
         ("1000000000 x", "3250000000,x", 2.25),
     ],
@@ -112,6 +113,21 @@ def test_imu_duration_reads_first_and_last_chunk(tmp_path, first, last, seconds)
     (tmp_path / "imu0002.csv").write_text(last)
     (tmp_path / "imu0001.csv").write_text(first + "\n2000000000")
     assert pas1.calculate_td2(tmp_path) == seconds
+
+
+def test_headered_imu_chunks_skip_empty_edges_and_trailing_blanks(tmp_path):
+    header = "timestamp gyroX gyroY gyroZ accX accY accZ imuId timestampUnix\n"
+    for i, contents in enumerate(
+        [header, "", header + "1724282368309929810 0\n", header + "1724282398332346170 0\n  \n", " \n", header]
+    ):
+        (tmp_path / f"imu{i:04d}.csv").write_text(contents)
+    assert pas1.calculate_td2(tmp_path) == pytest.approx(30.02241636, rel=0, abs=1e-12)
+
+
+def test_empty_and_header_only_imu_series(tmp_path):
+    (tmp_path / "imu0000.csv").write_text("timestamp gyroX\n\n")
+    (tmp_path / "imu0001.csv").touch()
+    assert pas1.calculate_td2(tmp_path) == 0
 
 
 def test_processing_logs_only_selected_directories(tmp_path, monkeypatch):
@@ -124,7 +140,7 @@ def test_processing_logs_only_selected_directories(tmp_path, monkeypatch):
     for folder in recordings:
         survey = tmp_path / folder
         survey.mkdir()
-        (survey / "imu0001.csv").write_text("1000000000 0\n3500000000 1\n")
+        (survey / "imu0001.csv").write_text("timestamp gyroX\n1000000000 0\n3500000000 1\n\n")
     (tmp_path / "junk").mkdir()
     (tmp_path / "junk" / "123.csv").touch()
     now = datetime(2025, 1, 1, tzinfo=UTC)
