@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 4.0.0)
 project(lidar_odometry_step_1_tests)
 
 # Unit tests for lidar_odometry_utils.h/.cpp: the MLvxCalib namespace, which
-# parses Livox extrinsic/IMU calibration files (.json/.mjc and .sn), and
-# find_lidar_gaps() and trajectory_length(). Compiles
+# parses Livox extrinsic/IMU calibration files (.json/.mjc and .sn),
+# find_lidar_gaps(), average_imu_to_rate(), rotate_imu() and
+# trajectory_length(). Compiles
 # the real lidar_odometry_utils.cpp (no GUI code path, WITH_GUI left
 # undefined) instead of the whole lidar_odometry_step_1 app, so the include
 # dirs/link libraries below are the subset that TU actually needs: laszip and
@@ -20,8 +21,11 @@ add_executable(lidar_odometry_step_1_tests
     test_imu_gravity_constraint.cpp
     test_skipped_window_rotation.cpp
     test_revisit_slip_correction.cpp
+    test_imu_load.cpp
     ../lidar_odometry_utils.cpp
     ../revisit_slip_correction.cpp
+    ../output_folders.cpp
+    test_output_folders.cpp
 )
 
 target_include_directories(lidar_odometry_step_1_tests PRIVATE

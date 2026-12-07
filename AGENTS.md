@@ -11,8 +11,7 @@ platforms, see "Platforms and portability" below.
 - `shared/include/HDMapping/`: header-only utilities (`Assert.h` with `HDMAPPING_ASSERT`, `PoseInterpolation.h`,
   `SessionPaths.h`).
 - `apps/`: the tools. Main workflow: `mandeye_raw_data_viewer`, `lidar_odometry_step_1`, `multi_view_tls_registration`
-  (step 2), `multi_session_registration` (step 3). The `*_legacy` apps are the GLUT versions kept next to the raylib
-  ports. New rendering work goes into the raylib code.
+  (step 2), `multi_session_registration` (step 3). New rendering work goes into the raylib code.
 - `3rdparty/`: git submodules built from source. `3rdpartyBinary/`: prebuilt OpenCV and PROJ. Both are wired up in
   `cmake/dependencies.cmake`.
 - `scripts/`: developer tooling, documented in `scripts/README.md`.
@@ -40,6 +39,10 @@ macOS, the Debian package and the Python bindings. It fails on any clang-format 
 - Keep diffs reviewable. Agent-written code is fine, but a large diff that mixes fixes, refactors, tests and UX will
   be sent back to be split.
 - Performance work must not change results. Give before/after timings.
+- A PR must not change the LIO trajectory. CI compares step 1 on a real recording with `tests/golden/calibration-room-trial-1-<platform>.tum`
+  (ATE limit 1 mm). This includes bug fixes, default parameters and making dead code take effect. Don't edit the
+  golden trajectory, the check or its tolerance to make CI pass. An intended improvement follows
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Existing workflows
 
@@ -118,7 +121,7 @@ Nothing fails if you miss one of these steps:
 1. `add_subdirectory(apps/<tool>)` in the top-level `CMakeLists.txt`, under the right `BUILD_WITH_*` option. Without
    it the tool isn't built.
 2. `hdmapping_install_app(<target>)` in the tool's `CMakeLists.txt`. Without it the tool is missing from the install
-   and the Debian package.
+   and the Debian package, and on Windows it lacks the UTF-8 manifest (`cmake/utf8.manifest`) and fails on non-ASCII paths.
 3. The `EXPECTED` list in `deploy_mandeye.bat`. Without it the Windows deploy doesn't warn when the tool stops being
    built.
 
