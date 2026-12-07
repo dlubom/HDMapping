@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import re
 import shutil
@@ -20,46 +22,30 @@ def calculate_td2(target_dir):
         print(f"[DEBUG] No imu*.csv files found in {target_dir}")
         return 0.0
 
-    def extract_first_number(line):
-        """Extracts the first number from line, regardless of separator."""
-        match = re.search(r"^(\d+)", line.strip())
-        if match:
-            return int(match.group(1))
+    def endpoint_timestamp(paths, *, last):
+        for path in paths:
+            with path.open() as file:
+                rows = (line for line in file if line.strip())
+                row = next(rows, "")
+                if re.match(r"timestamp(?:[\s,;]|$)", row.lstrip()):
+                    row = next(rows, "")
+                if not row:
+                    continue
+                if last:
+                    for next_row in rows:
+                        row = next_row
+                match = re.match(r"\d+", row.lstrip())
+                return int(match.group()) if match else None
         return None
 
     try:
-        # First file
-        print(f"[DEBUG] Analyzing first file: {imu_files[0].name}")
-        with imu_files[0].open("r") as f:
-            first_line = f.readline().strip()
-            print(f"[DEBUG] First line: {first_line}")
-            if not first_line:
-                print("[DEBUG] First line is empty")
-                return 0.0
-            Ta = extract_first_number(first_line)
-            if Ta is None:
-                print("[DEBUG] No number found in first line")
-                return 0.0
-            print(f"[DEBUG] Ta = {Ta}")
-
-        # Last file
-        print(f"[DEBUG] Analyzing last file: {imu_files[-1].name}")
-        with imu_files[-1].open("r") as f:
-            lines = f.readlines()
-            if not lines:
-                print("[DEBUG] Last file is empty")
-                return 0.0
-            last_line = lines[-1].strip()
-            print(f"[DEBUG] Last line: {last_line}")
-            if not last_line:
-                print("[DEBUG] Last line is empty")
-                return 0.0
-            Tb = extract_first_number(last_line)
-            if Tb is None:
-                print("[DEBUG] No number found in last line")
-                return 0.0
-            print(f"[DEBUG] Tb = {Tb}")
-
+        Ta = endpoint_timestamp(imu_files, last=False)
+        Tb = endpoint_timestamp(reversed(imu_files), last=True)
+        if Ta is None or Tb is None:
+            print("[DEBUG] No timestamp found at an endpoint of the IMU series")
+            return 0.0
+        print(f"[DEBUG] Ta = {Ta}")
+        print(f"[DEBUG] Tb = {Tb}")
         td2 = (Tb - Ta) / 1e9
         print(f"[DEBUG] TD2 calculated: {td2:.6f} seconds")
         return td2
