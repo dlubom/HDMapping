@@ -12,7 +12,7 @@ import os
 import shlex
 import sys
 
-SKIP_DIRECTORIES = {'.git', '.Trash', 'Library', '$RECYCLE.BIN', 'System Volume Information'}
+SKIP_DIRECTORIES = {".git", ".Trash", "Library", "$RECYCLE.BIN", "System Volume Information"}
 
 
 def directory_size(path):
@@ -27,16 +27,16 @@ def directory_size(path):
 
 
 def human_size(size):
-    for unit in ['B', 'K', 'M', 'G', 'T']:
-        if size < 1024 or unit == 'T':
-            return f'{size:.1f}{unit}'
+    for unit in ["B", "K", "M", "G", "T"]:
+        if size < 1024 or unit == "T":
+            return f"{size:.1f}{unit}"
         size /= 1024
 
 
 def find_cache_directories(root_directory):
     for root, directories, files in os.walk(root_directory, onerror=lambda e: None):
         directories[:] = [d for d in directories if d not in SKIP_DIRECTORIES]
-        if os.path.basename(root) == 'cache' and any(f.endswith('.cache') for f in files):
+        if os.path.basename(root) == "cache" and any(f.endswith(".cache") for f in files):
             yield root
 
 
@@ -45,18 +45,20 @@ def quote(path, windows):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Prepare a deletion script for lidar_odometry_step_1 cache folders.')
-    parser.add_argument('folder', help='folder to search')
-    parser.add_argument('-o', '--output', help='deletion script to write (default: ./delete_step1_cache_<timestamp>.sh/.bat)')
+    parser = argparse.ArgumentParser(description="Prepare a deletion script for lidar_odometry_step_1 cache folders.")
+    parser.add_argument("folder", help="folder to search")
+    parser.add_argument(
+        "-o", "--output", help="deletion script to write (default: ./delete_step1_cache_<timestamp>.sh/.bat)"
+    )
     args = parser.parse_args()
 
     if not os.path.isdir(args.folder):
         sys.exit(f"'{args.folder}' is not a directory")
 
-    windows = os.name == 'nt'
-    timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-    output = args.output or f'delete_step1_cache_{timestamp}.{"bat" if windows else "sh"}'
-    comment = 'REM' if windows else '#'
+    windows = os.name == "nt"
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    output = args.output or f"delete_step1_cache_{timestamp}.{'bat' if windows else 'sh'}"
+    comment = "REM" if windows else "#"
 
     root_directory = os.path.abspath(args.folder)
     found = 0
@@ -69,44 +71,53 @@ def main():
         found += 1
         session_directory = os.path.dirname(cache_directory)
         entries = os.listdir(cache_directory)
-        cache_files = [e for e in entries if e.endswith('.cache')]
-        laz_files = [f for f in os.listdir(session_directory) if f.startswith('lidar') and f.endswith('.laz')]
+        cache_files = [e for e in entries if e.endswith(".cache")]
+        laz_files = [f for f in os.listdir(session_directory) if f.startswith("lidar") and f.endswith(".laz")]
         size = directory_size(cache_directory)
 
         if not laz_files:
-            skipped.append(f'{comment}   [{human_size(size)}] {cache_directory}  (no lidar*.laz in session, cache may be the only copy)')
-            print(f'{human_size(size):>8}  {cache_directory}\n          SKIPPED: no lidar*.laz in session')
+            skipped.append(
+                f"{comment}   [{human_size(size)}] {cache_directory}  (no lidar*.laz in session, cache may be the only copy)"
+            )
+            print(f"{human_size(size):>8}  {cache_directory}\n          SKIPPED: no lidar*.laz in session")
             continue
 
         listed += 1
         total_size += size
         quoted = quote(cache_directory, windows)
-        commands.append(f'{comment} [{human_size(size)}] {len(cache_files)} cache files, session has {len(laz_files)} lidar*.laz')
+        commands.append(
+            f"{comment} [{human_size(size)}] {len(cache_files)} cache files, session has {len(laz_files)} lidar*.laz"
+        )
         if len(cache_files) == len(entries):
-            commands.append(f'rmdir /s /q {quoted}' if windows else f'rm -rf -- {quoted}')
+            commands.append(f"rmdir /s /q {quoted}" if windows else f"rm -rf -- {quoted}")
         else:
-            commands.append(f'del /q {quote(os.path.join(cache_directory, "*.cache"), windows)}' if windows
-                            else f"find {quoted} -maxdepth 1 -type f -name '*.cache' -delete")
-        commands.append('')
-        print(f'{human_size(size):>8}  {cache_directory}  ({len(cache_files)} files)')
+            commands.append(
+                f"del /q {quote(os.path.join(cache_directory, '*.cache'), windows)}"
+                if windows
+                else f"find {quoted} -maxdepth 1 -type f -name '*.cache' -delete"
+            )
+        commands.append("")
+        print(f"{human_size(size):>8}  {cache_directory}  ({len(cache_files)} files)")
 
-    with open(output, 'w', newline='\r\n' if windows else '\n') as f:
-        f.write('@echo off\n' if windows else '#!/usr/bin/env bash\n')
-        f.write(f'{comment} Generated {datetime.datetime.now():%Y-%m-%d %H:%M:%S} by {os.path.basename(__file__)} for: {root_directory}\n')
-        f.write(f'{comment} {listed} of {found} cache folders, total {human_size(total_size)}\n')
-        f.write(f'{comment} REVIEW BEFORE RUNNING. Comment out any line you want to keep.\n')
+    with open(output, "w", newline="\r\n" if windows else "\n") as f:
+        f.write("@echo off\n" if windows else "#!/usr/bin/env bash\n")
+        f.write(
+            f"{comment} Generated {datetime.datetime.now():%Y-%m-%d %H:%M:%S} by {os.path.basename(__file__)} for: {root_directory}\n"
+        )
+        f.write(f"{comment} {listed} of {found} cache folders, total {human_size(total_size)}\n")
+        f.write(f"{comment} REVIEW BEFORE RUNNING. Comment out any line you want to keep.\n")
         if skipped:
-            f.write(f'{comment} Skipped (not scheduled):\n')
-            f.write('\n'.join(skipped) + '\n')
+            f.write(f"{comment} Skipped (not scheduled):\n")
+            f.write("\n".join(skipped) + "\n")
         if not windows:
-            f.write('set -euo pipefail\n')
-        f.write('\n' + '\n'.join(commands))
+            f.write("set -euo pipefail\n")
+        f.write("\n" + "\n".join(commands))
     if not windows:
         os.chmod(output, 0o755)
 
-    print(f'\nFound {found} cache folders, {listed} listed for deletion ({human_size(total_size)}).')
-    print(f'Deletion script (NOT executed): {os.path.abspath(output)}')
+    print(f"\nFound {found} cache folders, {listed} listed for deletion ({human_size(total_size)}).")
+    print(f"Deletion script (NOT executed): {os.path.abspath(output)}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

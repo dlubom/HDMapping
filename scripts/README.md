@@ -59,3 +59,14 @@
   ```
   python3 scripts/plot_session_uncertainty.py uncertainty.csv --output uncertainty.png
   ```
+
+## Python development
+
+From the repository root, `uv sync --locked --python 3.12` installs the development tools and the dependencies used by the data utilities. Run the same checks as GitHub Actions with:
+
+```sh
+uv run --locked pytest
+uv run --locked ty check --error-on-warning
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+```

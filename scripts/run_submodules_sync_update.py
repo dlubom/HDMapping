@@ -9,10 +9,7 @@ REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 
 
 def run_git(args):
-    result = subprocess.run(
-        ["git"] + args,
-        cwd=REPO_ROOT,
-    )
+    result = subprocess.run(["git"] + args, cwd=REPO_ROOT, check=False)
 
     if result.returncode != 0:
         print("ERROR: git " + " ".join(args))

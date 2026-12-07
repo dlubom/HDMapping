@@ -1,10 +1,10 @@
-import Release.lidar_odometry_py as lo
-import Release.multi_view_tls_registration_py as mvr
+from importlib import import_module
 from pathlib import Path
 
-DATA_DIR = Path(
-    R"C:\Users\Admin\Documents\Mosaic\hdmapping_experiments\lidar_1_automatic"
-)
+lo = import_module("Release.lidar_odometry_py")
+mvr = import_module("Release.multi_view_tls_registration_py")
+
+DATA_DIR = Path(R"C:\Users\Admin\Documents\Mosaic\hdmapping_experiments\lidar_1_automatic")
 
 lo_params = lo.LidarOdometryParams()
 lo_params.in_out_params.resolution_X = 0.3

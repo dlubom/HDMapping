@@ -1,5 +1,6 @@
 import os
 
+
 def nmea_to_decimal(coord_str, direction):
     if not coord_str:
         return None
@@ -10,6 +11,7 @@ def nmea_to_decimal(coord_str, direction):
 
     return decimal if direction in "NE" else -decimal
 
+
 input_folder = input("Enter the path to the input folder with nmea: ")
 
 output_kml_path = os.path.join(input_folder, "output_all_gga.kml")
@@ -17,7 +19,7 @@ output_kml_path = os.path.join(input_folder, "output_all_gga.kml")
 placemarks = []
 
 for filename in os.listdir(input_folder):
-    if filename.lower().endswith((".nmea")):
+    if filename.lower().endswith(".nmea"):
         input_path = os.path.join(input_folder, filename)
         gnga_points = []
 

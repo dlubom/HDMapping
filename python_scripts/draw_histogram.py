@@ -1,10 +1,11 @@
 import argparse
-import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 import os
-import numpy as np
 from pathlib import Path
+
+import matplotlib.colors as mcolors
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 
 
 def calculate_weighted_stats(centers, counts):
@@ -38,9 +39,7 @@ def main():
         help="Path to save the output image (e.g., histogram.png)",
     )
     parser.add_argument("--xlabel", help="Label for X axis", default="Distances (m)")
-    parser.add_argument(
-        "--xlabel_cm", help="Label for X axis in cm", default="Distances (cm)"
-    )
+    parser.add_argument("--xlabel_cm", help="Label for X axis in cm", default="Distances (cm)")
     parser.add_argument("--ylabel", help="Label for Y axis", default="Count")
     parser.add_argument(
         "--symmetric",
@@ -77,14 +76,12 @@ def main():
             min_x = df["Class start"].min()
             max_x = df["Class end"].max()
 
-            if min_x < global_min_x:
-                global_min_x = min_x
-            if max_x > global_max_x:
-                global_max_x = max_x
+            global_min_x = min(global_min_x, min_x)
+            global_max_x = max(global_max_x, max_x)
 
             data_list.append({"file": file_path, "df": df})
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             print(f"Error processing '{file_path}': {e}")
 
     if not data_list:
@@ -93,9 +90,7 @@ def main():
 
     # Plotting
     num_plots = len(data_list)
-    fig, axes = plt.subplots(
-        nrows=num_plots, ncols=1, figsize=(8, 4 * num_plots), sharex=True
-    )
+    _fig, axes = plt.subplots(nrows=num_plots, ncols=1, figsize=(8, 4 * num_plots), sharex=True)
 
     if num_plots == 1:
         axes = [axes]
@@ -181,7 +176,7 @@ def main():
     axes[-1].set_xlabel(args.xlabel)
     # Adjust layout to accommodate titles and dual axes
     # Increase hspace to avoid overlap between x-axis of one plot and title/x-axis of the next
-    plt.tight_layout(rect=[0, 0.03, 1, 0.95])
+    plt.tight_layout(rect=(0, 0.03, 1, 0.95))
     # Additional adjustment for multiple plots to avoid overlap
     # if num_plots > 1:
     #     plt.subplots_adjust(hspace=0.6)
