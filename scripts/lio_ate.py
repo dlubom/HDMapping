@@ -16,18 +16,24 @@ Usage:
 import argparse
 import math
 import sys
+from decimal import Decimal
 
 
 def load(path):
     """Return ([timestamp strings], [(x, y, z)]) from a TUM file."""
     times, positions = [], []
     with open(path) as f:
-        for line in f:
+        for number, line in enumerate(f, 1):
             v = line.split()
             if not v or v[0].startswith("#"):
                 continue
+            if len(v) not in (4, 8):
+                raise ValueError(f"{path}:{number}: expected a timestamp, xyz and optional quaternion")
+            values = list(map(float, v))
+            if not all(map(math.isfinite, values)):
+                raise ValueError(f"{path}:{number}: non-finite trajectory value")
             times.append(v[0])
-            positions.append((float(v[1]), float(v[2]), float(v[3])))
+            positions.append((values[1], values[2], values[3]))
     return times, positions
 
 
@@ -46,14 +52,22 @@ def main():
     )
     args = parser.parse_args()
 
-    golden_times, golden = load(args.golden)
-    candidate_times, candidate = load(args.candidate)
+    if not all(math.isfinite(v) and v >= 0 for v in (args.max_ate_m, args.max_dt_s)):
+        parser.error("limits must be finite and non-negative")
+    try:
+        golden_times, golden = load(args.golden)
+        candidate_times, candidate = load(args.candidate)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 2
     if len(golden_times) != len(candidate_times):
         print(f"Pose counts differ: golden has {len(golden_times)} poses, candidate {len(candidate_times)}")
         return 2
     # Timestamps are rounded from doubles, so platforms can differ in the last digits (~0.3 us at 1.8e9 s).
-    worst = max((abs(float(g) - float(c)) for g, c in zip(golden_times, candidate_times)), default=0.0)
-    if worst > args.max_dt_s:
+    worst = max(
+        (abs(Decimal(g) - Decimal(c)) for g, c in zip(golden_times, candidate_times) if g != c), default=Decimal(0)
+    )
+    if worst > Decimal(str(args.max_dt_s)):
         print(f"Timestamps differ by up to {worst:.9f} s (limit {args.max_dt_s} s)")
         return 2
     if not golden:

@@ -22,22 +22,31 @@ from pathlib import Path
 def read_poses(path):
     """Return {chunk index: 4x4 pose} from a .mri/.mrp file."""
     tokens = Path(path).read_text().split()
+    if not tokens:
+        raise ValueError(f"{path}: missing chunk count")
     count = int(tokens[0])
+    if len(tokens) != 1 + 17 * count:
+        raise ValueError(f"{path}: inconsistent chunk count or incomplete pose")
     poses = {}
     pos = 1
     for _ in range(count):
-        match = re.search(r"(\d+)", Path(tokens[pos]).stem)
+        match = re.search(r"\d+", Path(tokens[pos]).stem)
         if match is None:
-            raise ValueError(f"No chunk index in {tokens[pos]!r}")
-        index = int(match.group(1))
+            raise ValueError(f"{path}: missing chunk index in {tokens[pos]}")
+        index = int(match.group())
+        if index in poses:
+            raise ValueError(f"{path}: duplicate chunk index {index}")
         values = [float(v) for v in tokens[pos + 1 : pos + 17]]
+        if not all(map(math.isfinite, values)):
+            raise ValueError(f"{path}: non-finite chunk pose {index}")
         poses[index] = [values[r * 4 : r * 4 + 4] for r in range(4)]
         pos += 17
     return poses
 
 
 def multiply(a, b):
-    return [[sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
+    columns = list(zip(*b))
+    return [[sum((a0 * b0, a1 * b1, a2 * b2, a3 * b3)) for b0, b1, b2, b3 in columns] for a0, a1, a2, a3 in a]
 
 
 def quaternion(m):
@@ -62,16 +71,26 @@ def convert(folder):
     folder = Path(folder)
     chunks = read_poses(folder / "session_ini_poses.mri")
     rows = []
+    pose_columns = ["timestamp_nanoseconds", *(f"pose{r}{c}" for r in range(3) for c in range(4))]
     for index in sorted(chunks):
         csv_path = folder / f"trajectory_lio_{index}.csv"
         with open(csv_path) as f:
-            next(f)  # header
-            for line in f:
+            for number, line in enumerate(f, 1):
                 v = line.split()
-                if len(v) < 13:
+                if not v:
                     continue
+                # Step 1 wrote headerless trajectories until April 2024.
+                if number == 1 and v[0] == "timestamp_nanoseconds":
+                    if v[:13] != pose_columns:
+                        raise ValueError(f"{csv_path}: invalid trajectory header")
+                    continue
+                if len(v) < 13:
+                    raise ValueError(f"{csv_path}:{number}: expected a timestamp and 12 pose values")
                 local = [[float(x) for x in v[1 + r * 4 : 5 + r * 4]] for r in range(3)] + [[0.0, 0.0, 0.0, 1.0]]
-                rows.append((int(v[0]), multiply(chunks[index], local)))
+                pose = multiply(chunks[index], local)
+                if not all(all(map(math.isfinite, row)) for row in pose):
+                    raise ValueError(f"{csv_path}:{number}: non-finite pose")
+                rows.append((int(v[0]), pose))
     rows.sort(key=lambda row: row[0])
     return rows
 
@@ -82,15 +101,21 @@ def main():
     parser.add_argument("output", help="TUM file to write")
     args = parser.parse_args()
 
-    rows = convert(args.folder)
+    try:
+        rows = convert(args.folder)
+    except (ValueError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
     if not rows:
         print(f"No poses found in '{args.folder}'", file=sys.stderr)
         return 1
     with open(args.output, "w", newline="\n") as out:  # same bytes on every platform
         for ns, m in rows:
             qx, qy, qz, qw = quaternion(m)
+            seconds, fraction = divmod(abs(ns), 10**9)
+            sign = "-" if ns < 0 else ""
             out.write(
-                f"{ns // 10**9}.{ns % 10**9:09d} {m[0][3]:.6f} {m[1][3]:.6f} {m[2][3]:.6f} "
+                f"{sign}{seconds}.{fraction:09d} {m[0][3]:.6f} {m[1][3]:.6f} {m[2][3]:.6f} "
                 f"{qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n"
             )
     print(f"{len(rows)} poses written to '{args.output}'")
