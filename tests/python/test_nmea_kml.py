@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -71,3 +72,12 @@ def test_converter_cli_preserves_routes_and_skips_invalid_fixes(tmp_path, script
         for pm in doc.findall(".//k:Placemark", KML)
     }
     assert routes == {name: ["19.25,49.5,0", "-19.5,-49.0,0"], "start.nmea": ["0.0,0.0,0"]}
+
+
+@pytest.mark.parametrize(("script", "output"), [("GGA", "output_all_gga.kml"), ("GNRMC", "output_all_gnmrc.kml")])
+def test_copied_script_runs_on_its_own(tmp_path, script, output):
+    entry = shutil.copy(ROOT / "nmea_to_kml_converter" / f"nmea_to_kml_{script}.py", tmp_path)
+    subprocess.run(
+        [sys.executable, "-I", entry], cwd=tmp_path, input=f"{tmp_path}\n", text=True, capture_output=True, check=True
+    )
+    assert ET.parse(tmp_path / output).find("k:Document", KML) is not None
