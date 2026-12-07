@@ -8,8 +8,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 
 
-def run_git(args):
-    result = subprocess.run(["git"] + args, cwd=REPO_ROOT, check=False)
+def run_git(args: list[str]) -> bool:
+    result = subprocess.run(
+        ["git"] + args,
+        check=False,
+        cwd=REPO_ROOT,
+    )
 
     if result.returncode != 0:
         print("ERROR: git " + " ".join(args))
@@ -18,8 +22,8 @@ def run_git(args):
     return True
 
 
-def main():
-    if not os.path.isdir(os.path.join(REPO_ROOT, ".git")):
+def main() -> None:
+    if not os.path.exists(os.path.join(REPO_ROOT, ".git")):
         print("ERROR: repository root not found")
         sys.exit(1)
 

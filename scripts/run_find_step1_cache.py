@@ -11,11 +11,12 @@ import datetime
 import os
 import shlex
 import sys
+from collections.abc import Iterator
 
 SKIP_DIRECTORIES = {".git", ".Trash", "Library", "$RECYCLE.BIN", "System Volume Information"}
 
 
-def directory_size(path):
+def directory_size(path: str) -> int:
     total = 0
     for root, _, files in os.walk(path):
         for name in files:
@@ -26,25 +27,30 @@ def directory_size(path):
     return total
 
 
-def human_size(size):
-    for unit in ["B", "K", "M", "G", "T"]:
-        if size < 1024 or unit == "T":
+def human_size(size: float) -> str:
+    for unit in ["B", "K", "M", "G"]:
+        if size < 1024:
             return f"{size:.1f}{unit}"
         size /= 1024
+    return f"{size:.1f}T"
 
 
-def find_cache_directories(root_directory):
+def find_cache_directories(root_directory: str) -> Iterator[str]:
     for root, directories, files in os.walk(root_directory, onerror=lambda e: None):
         directories[:] = [d for d in directories if d not in SKIP_DIRECTORIES]
         if os.path.basename(root) == "cache" and any(f.endswith(".cache") for f in files):
             yield root
 
 
-def quote(path, windows):
-    return f'"{path}"' if windows else shlex.quote(path)
+def quote(path: str, windows: bool) -> str:
+    return '"' + path.replace("%", "%%") + '"' if windows else shlex.quote(path)
 
 
-def main():
+def comment_path(path: str, windows: bool) -> str:
+    return quote(path, True) if windows else path.replace("\r", r"\r").replace("\n", r"\n")
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare a deletion script for lidar_odometry_step_1 cache folders.")
     parser.add_argument("folder", help="folder to search")
     parser.add_argument(
@@ -71,13 +77,17 @@ def main():
         found += 1
         session_directory = os.path.dirname(cache_directory)
         entries = os.listdir(cache_directory)
-        cache_files = [e for e in entries if e.endswith(".cache")]
-        laz_files = [f for f in os.listdir(session_directory) if f.startswith("lidar") and f.endswith(".laz")]
+        cache_files = [e for e in entries if e.endswith(".cache") and os.path.isfile(os.path.join(cache_directory, e))]
+        laz_files = [
+            f
+            for f in os.listdir(session_directory)
+            if f.startswith("lidar") and f.endswith(".laz") and os.path.isfile(os.path.join(session_directory, f))
+        ]
         size = directory_size(cache_directory)
 
         if not laz_files:
             skipped.append(
-                f"{comment}   [{human_size(size)}] {cache_directory}  (no lidar*.laz in session, cache may be the only copy)"
+                f"{comment}   [{human_size(size)}] {comment_path(cache_directory, windows)}  (no lidar*.laz in session, cache may be the only copy)"
             )
             print(f"{human_size(size):>8}  {cache_directory}\n          SKIPPED: no lidar*.laz in session")
             continue
@@ -88,21 +98,25 @@ def main():
         commands.append(
             f"{comment} [{human_size(size)}] {len(cache_files)} cache files, session has {len(laz_files)} lidar*.laz"
         )
-        if len(cache_files) == len(entries):
-            commands.append(f"rmdir /s /q {quoted}" if windows else f"rm -rf -- {quoted}")
+        if windows:
+            for name in sorted(cache_files):
+                file_path = os.path.join(cache_directory, name)
+                commands.append(f"if not exist {quote(file_path + os.sep, windows)} del /q {quote(file_path, windows)}")
         else:
+            commands.append(f"find {quoted} -maxdepth 1 -type f -name '*.cache' -delete")
+        if len(cache_files) == len(entries):
             commands.append(
-                f"del /q {quote(os.path.join(cache_directory, '*.cache'), windows)}"
-                if windows
-                else f"find {quoted} -maxdepth 1 -type f -name '*.cache' -delete"
+                f"rmdir {quoted} 2>nul || ver >nul" if windows else f"rmdir -- {quoted} 2>/dev/null || true"
             )
         commands.append("")
         print(f"{human_size(size):>8}  {cache_directory}  ({len(cache_files)} files)")
 
-    with open(output, "w", newline="\r\n" if windows else "\n") as f:
-        f.write("@echo off\n" if windows else "#!/usr/bin/env bash\n")
+    with open(output, "w", encoding="utf-8", newline="\r\n" if windows else "\n") as f:
+        f.write("@echo off\nsetlocal DisableDelayedExpansion\n" if windows else "#!/usr/bin/env bash\n")
+        if windows and any(not command.isascii() for command in commands):
+            f.write("chcp 65001 >nul || exit /b 1\n")
         f.write(
-            f"{comment} Generated {datetime.datetime.now():%Y-%m-%d %H:%M:%S} by {os.path.basename(__file__)} for: {root_directory}\n"
+            f"{comment} Generated {datetime.datetime.now():%Y-%m-%d %H:%M:%S} by {os.path.basename(__file__)} for: {comment_path(root_directory, windows)}\n"
         )
         f.write(f"{comment} {listed} of {found} cache folders, total {human_size(total_size)}\n")
         f.write(f"{comment} REVIEW BEFORE RUNNING. Comment out any line you want to keep.\n")
