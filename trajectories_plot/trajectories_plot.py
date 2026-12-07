@@ -32,31 +32,22 @@ for filename in files:
 
     if filename.lower().endswith(".csv"):
         try:
-            with open(path, "r") as f:
-                lines = f.readlines()
-            for i, line in enumerate(lines):
-                line = line.strip()
-                if not line:
-                    continue
-
-                parts = line.split(",") if "," in line else line.split()
-                n = len(parts)
-
-                if n in (8, 13):
-                    start = 1
-                elif n in (9, 14):
-                    start = 2
-                else:
-                    continue
-
-                try:
-                    x = float(parts[start])
-                    y = float(parts[start + 1])
-                except ValueError:
-                    pass  # Header or non-numeric row.
-                else:
-                    xs.append(x)
-                    ys.append(y)
+            with open(path) as f:
+                for line in f:
+                    parts = line.strip().split(",") if "," in line else line.split()
+                    if len(parts) in (8, 13):
+                        start = 1
+                    elif len(parts) in (9, 14):
+                        start = 2
+                    else:
+                        continue
+                    try:
+                        x, y = float(parts[start]), float(parts[start + 1])
+                    except ValueError:
+                        pass  # Header or non-numeric row.
+                    else:
+                        xs.append(x)
+                        ys.append(y)
 
         except (OSError, UnicodeError) as e:
             print(f"Error reading CSV file {filename}: {e}")

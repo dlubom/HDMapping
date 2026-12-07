@@ -1,38 +1,40 @@
 #!/usr/bin/env python
 
+import csv
 import sys
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-if len(sys.argv) != 3:
-    print(f"Usage:\n{sys.argv[0]} hist.csv func.csv")
-    sys.exit(1)
-hist_fname = sys.argv[1]  #'hist.csv'
-func_fname = sys.argv[2]  #'func.csv'
-
 
 def read_csv_data(fname):
-    with open(fname) as f:
-        data = f.read().split("\n")
-        data = data[1:]  # skip header
-        data = [_.split(",") for _ in data]
-        if len(data[-1]) != 2:
-            data = data[:-1]
-        data = list(zip(*[(float(_[0]), float(_[1])) for _ in data]))
-        #         data = [data[0],np.array(data[1])/np.max(data[1])]
-        return data
+    with open(fname, newline="") as file:
+        reader = csv.reader(file)
+        next(reader, None)
+        return list(zip(*[(float(row[0]), float(row[1])) for row in reader if row]))
 
 
-func_data = read_csv_data(func_fname)
-hist_data = read_csv_data(hist_fname)
+def main():
+    if len(sys.argv) != 3:
+        print(f"Usage:\n{sys.argv[0]} hist.csv func.csv")
+        sys.exit(1)
+    hist_fname, func_fname = sys.argv[1:]
+    func_data = read_csv_data(func_fname)
+    hist_data = read_csv_data(hist_fname)
+    if not hist_data or not func_data:
+        sys.exit("Histogram and function CSV files must each contain at least one sample.")
+
+    hist_name = Path(hist_fname.replace("\\", "/")).stem
+    func_name = Path(func_fname.replace("\\", "/")).stem
+    centers, counts = hist_data
+    spacing = centers[1] - centers[0] if len(centers) > 1 else 1.0
+    plt.bar(centers, counts, width=0.75 * spacing, label=hist_name)
+    plt.plot(*func_data, "r", label=func_name)
+    plt.legend()
+
+    plt.savefig(hist_name + "-" + func_name + ".png")
+    plt.show()
 
 
-hist_name = (".".join(hist_fname.split(".")[:-1])).replace("\\", "/").split("/")[-1]
-func_name = (".".join(func_fname.split(".")[:-1])).replace("\\", "/").split("/")[-1]
-
-plt.bar(*hist_data, width=0.75 * (hist_data[0][1] - hist_data[0][0]), label=hist_name)
-plt.plot(*func_data, "r", label=func_name)
-plt.legend()  # comment this to disable legend
-
-plt.savefig(hist_name + "-" + func_name + ".png")
-plt.show()
+if __name__ == "__main__":
+    main()
