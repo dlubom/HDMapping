@@ -23,7 +23,7 @@ jobs:
             os: windows-latest
             command: uv run --locked pytest
           - name: Python tests (macOS)
-            os: macos-latest
+            os: macos-26-intel
             command: uv run --locked pytest
           - name: Python ty
             os: ubuntu-24.04
