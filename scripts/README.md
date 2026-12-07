@@ -70,3 +70,5 @@ uv run --locked ty check --error-on-warning
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 ```
+
+The Python binding workflows also run `python -m unittest discover -s tests/pybind` with CMake's `build_pybind/bin` on `PYTHONPATH` and the interpreter used for compilation.

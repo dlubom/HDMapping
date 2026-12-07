@@ -4,7 +4,6 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
 
 env:
   BUILD_TYPE: Release
@@ -59,5 +58,7 @@ jobs:
           python -c "import sys; sys.path.insert(0, '.'); import lidar_odometry_py; print('lidar_odometry_py imported successfully')"
           python -c "import sys; sys.path.insert(0, '.'); import multi_view_tls_registration_py; print('multi_view_tls_registration_py imported successfully')"
 
-
-
+      - name: Test the Step 1 to Step 2 Python example
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build_pybind/bin
+        run: python -m unittest discover -s tests/pybind
