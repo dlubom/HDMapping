@@ -23,9 +23,11 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -142,6 +144,8 @@ def download(url: str, target: Path) -> None:
                     last = time.monotonic()
                     percent = f"{100 * done / total:.0f}%" if total else "?"
                     log(f"{target.name}: {done >> 20} / {total >> 20} MB ({percent})")
+        if "Content-Length" in response.headers and done != total:
+            raise OSError(f"{target.name}: received {done} bytes, expected {total}")
     partial.rename(target)
     log(f"{target.name}: downloaded {done >> 20} MB")
 
@@ -258,7 +262,7 @@ def rewrite_mcap(source: Path, target: Path, compression: str, start_ns: int = 0
         schemas: dict[int, int] = {}
         channels: dict[int, int] = {}
         for schema, channel, message in reader.iter_messages(
-            start_time=start_ns, ending_before=end_ns, log_time_order=True
+            starting_at=start_ns, ending_before=end_ns, log_time_order=True
         ):
             if schema and schema.id not in schemas:
                 schemas[schema.id] = writer.register_schema(schema.name, schema.encoding, schema.data)
@@ -275,9 +279,11 @@ def rewrite_mcap(source: Path, target: Path, compression: str, start_ns: int = 0
 def recover_mcap(source: Path, target: Path) -> int:
     """Copies the messages of a truncated MCAP file (no footer, so no index) into an indexed one, as `mcap recover` does:
     the records are read in file order up to the cut. Returns the number of messages recovered."""
+    from mcap.exceptions import EndOfFile
     from mcap.records import Channel, Message, Schema
     from mcap.stream_reader import StreamReader
     from mcap.writer import CompressionType, Writer
+    from zstandard import ZstdError
 
     partial = target.with_name(target.name + ".part")
     count = 0
@@ -299,7 +305,13 @@ def recover_mcap(source: Path, target: Path) -> int:
                         channels[record.channel_id], record.log_time, record.data, record.publish_time, record.sequence
                     )
                     count += 1
-        except Exception as error:  # noqa: BLE001 - decoder backends use different errors for truncated chunks.
+        except (
+            EndOfFile,
+            struct.error,
+            UnicodeDecodeError,
+            RuntimeError,
+            ZstdError,
+        ) as error:  # truncated record or chunk
             log(f"{source.name}: stopped at the cut ({type(error).__name__}: {error})")
         writer.finish()
     partial.rename(target)
@@ -379,10 +391,14 @@ class Result:
     points: int | None = None
     status: str = ""
 
+    @property
+    def succeeded(self) -> bool:
+        return self.status == "loaded" or self.status.startswith("exit 0 after ")
+
 
 def variant_input(folder: Path) -> tuple[Path, int, float]:
     """The path step 1 opens for a variant (the file, or the folder of a split recording), its file count and size."""
-    files = sorted(p for p in folder.rglob("*") if p.suffix in (".bag", ".mcap"))
+    files = sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix in (".bag", ".mcap"))
     size = sum(p.stat().st_size for p in files) / 1e6
     return (files[0] if len(files) == 1 else folder), len(files), size
 
@@ -421,6 +437,14 @@ def run_step1(step1: Path, params: Path | None, folder: Path, timeout_s: float, 
             cwd=folder,
         )
         assert process.stdout
+
+        def stop_on_timeout() -> None:
+            if process.poll() is None:
+                result.status = f"timeout after {timeout_s:g} s"
+                process.kill()
+
+        timer = threading.Timer(timeout_s, stop_on_timeout)
+        timer.start()
         try:
             for line in process.stdout:
                 out.write(line)
@@ -436,11 +460,13 @@ def run_step1(step1: Path, params: Path | None, folder: Path, timeout_s: float, 
                     if result.imu_s is not None:
                         result.points_s = round(result.total_s - result.imu_s, 2)
                     if not full:
+                        process.kill()
                         break
-                if now > timeout_s:
-                    result.status = f"timeout after {timeout_s:.0f} s"
-                    break
+            process.wait()
         finally:
+            timer.cancel()
+            timer.join()
+            process.stdout.close()
             if process.poll() is None:
                 process.kill()
             process.wait()
@@ -453,7 +479,8 @@ def run_step1(step1: Path, params: Path | None, folder: Path, timeout_s: float, 
 
     if not full:  # the run's lio_result_*, preview/ and cache/
         for entry in set(folder.iterdir()) - before:
-            shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
+            if entry.name in {"cache", "preview", "campaign_output"} or re.fullmatch(r"lio_result_\d+", entry.name):
+                shutil.rmtree(entry, ignore_errors=True)
     log(
         f"  {result.status}: total {result.total_s} s (IMU {result.imu_s} s), {result.points} points, {result.imu_samples} IMU samples"
     )
@@ -468,9 +495,9 @@ def check_consistency(results: list[Result]) -> list[str]:
         groups.setdefault((r.recording, r.lidar), []).append(r)
     for (recording, lidar), group in groups.items():
         for key in ("points", "imu_samples"):
-            values = {getattr(r, key) for r in group if r.status == "loaded"}
+            values = {getattr(r, key) for r in group if r.succeeded}
             if len(values) > 1:
-                detail = ", ".join(f"{r.variant}={getattr(r, key)}" for r in group if r.status == "loaded")
+                detail = ", ".join(f"{r.variant}={getattr(r, key)}" for r in group if r.succeeded)
                 problems.append(f"{recording}/{lidar}: {key} differ: {detail}")
     return problems
 
@@ -575,9 +602,11 @@ def main() -> int:
                     if args.variants and folder.name not in args.variants:
                         continue
                     results.append(run_step1(step1, params, folder, args.timeout, args.full, logs))
+        if not results:
+            parser.error("no prepared variants match the selection")
         problems = check_consistency(results)
         write_results(results, problems, data, step1, params)
-        return 1 if problems or any(r.status not in ("loaded",) and not args.full for r in results) else 0
+        return 1 if problems or any(not r.succeeded for r in results) else 0
     return 0
 
 
