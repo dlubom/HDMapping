@@ -24,7 +24,7 @@ jobs:
 
       - name: Install dependencies via Homebrew
         run: |
-          brew install cmake opencv dylibbundler create-dmg
+          brew install cmake opencv lz4 zstd dylibbundler create-dmg
 
       - name: Verify CMake version
         run: cmake --version
