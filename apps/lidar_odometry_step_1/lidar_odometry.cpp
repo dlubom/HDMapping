@@ -145,15 +145,47 @@ static void report_lidar_gaps(
         std::cerr << "WARNING:   ... and " << lines.size() - kMaxLines << " more\n";
 }
 
+void set_lidar_odometry_default_params(LidarOdometryParams& params)
+{
+    params.decimation = 0.01;
+    params.in_out_params_indoor.resolution_X = 0.1;
+    params.in_out_params_indoor.resolution_Y = 0.1;
+    params.in_out_params_indoor.resolution_Z = 0.1;
+
+    params.in_out_params_outdoor.resolution_X = 0.3;
+    params.in_out_params_outdoor.resolution_Y = 0.3;
+    params.in_out_params_outdoor.resolution_Z = 0.3;
+
+    params.filter_threshold_xy_inner = 0.3;
+    params.filter_threshold_xy_outer = 70.0;
+    params.threshould_output_filter = 0.3;
+
+    params.use_robust_and_accurate_lidar_odometry = false;
+    params.distance_bucket = 0.2;
+    params.polar_angle_deg = 10.0;
+    params.azimutal_angle_deg = 10.0;
+    params.robust_and_accurate_lidar_odometry_iterations = 20;
+
+    params.max_distance_lidar = 70.0;
+    params.nr_iter = 1000;
+    params.sliding_window_trajectory_length_threshold = 200;
+    params.real_time_threshold_seconds = 10;
+}
+
 // The body of load_data shared by every RecordingSource; the caller has set up the run report and the timing scope.
 static bool load_from_source(
     const std::shared_ptr<RecordingSource>& source,
     LidarOdometryParams& params,
     std::vector<std::vector<Point3Di>>& pointsPerFile,
     Imu& imu_data,
-    InputFileSpans& fileSpans)
+    InputFileSpans& fileSpans,
+    const OdometryControl& control = {},
+    const fs::path& working_directory_override = {})
 {
-    const fs::path working_directory = source->workingDirectory();
+    const bool managed = !working_directory_override.empty();
+    const fs::path working_directory = managed ? working_directory_override : source->workingDirectory();
+    if (control.stop.stop_requested())
+        return false;
     LoadProgress* progress = params.load_progress.get();
     if (progress)
     {
@@ -173,6 +205,10 @@ static bool load_from_source(
                 progress->imu = fraction;
             imu_console.update(static_cast<uint64_t>(fraction * kImuSteps));
         });
+    if (control.stop.stop_requested())
+        return false;
+    if (managed && imu_data.empty())
+        throw std::invalid_argument("Recording contains no usable IMU samples");
     if (progress)
         progress->imu = 1.0;
     std::cout << "IMU samples: " << imu_data.size() << std::endl;
@@ -221,11 +257,17 @@ static bool load_from_source(
 
     std::atomic<size_t> chunks_done{ 0 };
     const ConsoleProgress chunks_console("Point clouds", minSize);
+    std::mutex progress_mutex;
     const auto chunk_loaded = [&](size_t i)
     {
+        std::unique_lock lock(progress_mutex, std::defer_lock);
+        if (control.progress)
+            lock.lock();
         const size_t done = ++chunks_done;
         if (progress)
             progress->chunks_done = done;
+        if (done == minSize || done % 10 == 0)
+            control.report("loading_points", done, minSize);
         spdlog::info("{} loaded ({})", source->chunkName(i), chunks_console.status(done));
     };
 
@@ -233,7 +275,8 @@ static bool load_from_source(
 
     fs::path wdp = working_directory / "preview";
     params.working_directory_preview = wdp.string();
-    const CacheLocation cache = current_cache_location(working_directory, params.session_cache_choice);
+    const CacheLocation cache =
+        managed ? CacheLocation{ working_directory } : current_cache_location(working_directory, params.session_cache_choice);
     params.working_directory_cache = new_run_cache_folder(cache, working_directory).string();
     if (params.run_report && cache.kind != CacheKind::DataFolder)
         params.run_report->addVolume(cache.base, "cache");
@@ -242,6 +285,7 @@ static bool load_from_source(
     for (size_t i = 0; i < minSize; ++i)
         names[i] = source->chunkName(i);
 
+    control.report("loading_points", 0, minSize);
     PointFilter filter;
     filter.omit_timestamp_zero = true;
     filter.xy_inner = params.filter_threshold_xy_inner;
@@ -272,7 +316,11 @@ static bool load_from_source(
             minSize,
             [&](size_t i)
             {
+                if (control.stop.stop_requested())
+                    return;
                 auto data = source->loadPoints(i, filter);
+                if (control.stop.stop_requested())
+                    return;
                 chunk_loaded(i);
                 // after the read: a cloud drive may report other metadata once it has downloaded the file
                 L.stamp[i] = source->stamp(i);
@@ -284,6 +332,8 @@ static bool load_from_source(
                 }
                 gaps_in_file[i] = find_lidar_gaps(data, kLidarGapWarningS);
             });
+        if (control.stop.stop_requested())
+            return false;
         report_lidar_gaps(names, firstUsedFile, gaps_in_file, L.t_first, L.t_last);
         for (size_t i = 0; i < minSize; ++i)
             fileSpans.laz.push_back({ names[i], L.t_first[i], L.t_last[i], L.n[i] });
@@ -292,6 +342,10 @@ static bool load_from_source(
         size_t totalPoints = 0;
         for (auto k : L.n)
             totalPoints += k;
+        if (control.stop.stop_requested())
+            return false;
+        if (managed && totalPoints == 0)
+            throw std::invalid_argument("Recording contains no usable LiDAR points");
         std::cout << "TOTAL: " << totalPoints << " (lazy: ranges recorded, clouds loaded on demand)\n..loading finished.\n\n";
         return true;
     }
@@ -307,7 +361,11 @@ static bool load_from_source(
         minSize,
         [&](size_t i)
         {
+            if (control.stop.stop_requested())
+                return;
             auto data = source->loadPoints(i, filter);
+            if (control.stop.stop_requested())
+                return;
             chunk_loaded(i);
 
             // Optional calibration validation (first file only)
@@ -324,6 +382,8 @@ static bool load_from_source(
             // Store results
             pointsPerFile[i] = std::move(data);
         });
+    if (control.stop.stop_requested())
+        return false;
     report_lidar_gaps(names, firstUsedFile, gaps_in_file, t_first, t_last);
     for (size_t i = 0; i < minSize; ++i)
         fileSpans.laz.push_back({ names[i], t_first[i], t_last[i], pointsPerFile[i].size() });
@@ -336,6 +396,8 @@ static bool load_from_source(
     for (const auto& pp : pointsPerFile)
         totalPoints += pp.size();
 
+    if (managed && totalPoints == 0)
+        throw std::invalid_argument("Recording contains no usable LiDAR points");
     std::cout << "TOTAL: " << totalPoints << "\n..loading finished.\n\n";
     return true;
 }
@@ -345,10 +407,12 @@ bool load_data(
     LidarOdometryParams& params,
     std::vector<std::vector<Point3Di>>& pointsPerFile,
     Imu& imu_data,
-    bool debugMsg)
+    bool debugMsg,
+    const OdometryControl& control,
+    const fs::path& working_directory_override)
 {
     InputFileSpans unused;
-    return load_data(input_file_names, params, pointsPerFile, imu_data, debugMsg, unused);
+    return load_data(input_file_names, params, pointsPerFile, imu_data, debugMsg, unused, control, working_directory_override);
 }
 
 bool load_data(
@@ -357,7 +421,9 @@ bool load_data(
     std::vector<std::vector<Point3Di>>& pointsPerFile,
     Imu& imu_data,
     bool debugMsg,
-    InputFileSpans& fileSpans)
+    InputFileSpans& fileSpans,
+    const OdometryControl& control,
+    const fs::path& working_directory_override)
 {
     fileSpans = {};
     if (!params.run_report || params.run_report->live().status != "running")
@@ -365,10 +431,13 @@ bool load_data(
             input_file_names.empty() ? fs::path{} : fs::path(input_file_names.front()).parent_path(), params.points_global_spill_directory);
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Loading);
     HDMAP_ZONE_SCOPE("load_data");
-    std::shared_ptr<RecordingSource> source = LazCsvSource::open(input_file_names, debugMsg);
+    if (control.stop.stop_requested())
+        return false;
+    const bool managed = !working_directory_override.empty();
+    std::shared_ptr<RecordingSource> source = LazCsvSource::open(input_file_names, debugMsg, managed, control.stop);
     if (!source)
         return false;
-    return load_from_source(source, params, pointsPerFile, imu_data, fileSpans);
+    return load_from_source(source, params, pointsPerFile, imu_data, fileSpans, control, working_directory_override);
 }
 
 bool load_data(
@@ -386,7 +455,7 @@ bool load_data(
     return load_from_source(source, params, pointsPerFile, imu_data, fileSpans);
 }
 
-void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryParams& params, bool debugMsg)
+void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryParams& params, bool debugMsg, const OdometryControl& control)
 {
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Initialization);
     HDMAP_ZONE_SCOPE("calculate_trajectory");
@@ -428,6 +497,8 @@ void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryPa
 
         for (const auto& [timestamp_pair, gyr, acc] : imu_data)
         {
+            if (control.stop.stop_requested())
+                return;
             const double g = 9.80665;
             vqf_real_t gyr_vqf[3] = { static_cast<double>(gyr.x()), static_cast<double>(gyr.y()), static_cast<double>(gyr.z()) };
             vqf_real_t acc_vqf[3] = { static_cast<double>(acc.x()) * g,
@@ -512,6 +583,8 @@ void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryPa
 
         for (const auto& [timestamp_pair, gyr, acc] : imu_data)
         {
+            if (control.stop.stop_requested())
+                return;
             const FusionVector gyroscope = { static_cast<float>(gyr.x() * RAD_TO_DEG) - static_cast<float>(bias_gyr_x),
                                              static_cast<float>(gyr.y() * RAD_TO_DEG) - static_cast<float>(bias_gyr_y),
                                              static_cast<float>(gyr.z() * RAD_TO_DEG) - static_cast<float>(bias_gyr_z) };
@@ -558,7 +631,8 @@ bool compute_step_1(
     LidarOdometryParams& params,
     Trajectory& trajectory,
     std::vector<WorkerData>& worker_data,
-    const std::atomic<bool>& pause)
+    const std::atomic<bool>& pause,
+    const OdometryControl& control)
 {
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Cache);
     HDMAP_ZONE_SCOPE("compute_step_1");
@@ -584,8 +658,10 @@ bool compute_step_1(
     }
     for (size_t fi = 0; fi < pointsPerFile.size(); fi++)
     {
-        if (loader && !loader->ensure(ppf, fi))
-            return step_1_failed(params, loader->error);
+        if (control.stop.stop_requested())
+            return false;
+        if (loader && !loader->ensure(ppf, fi, control.stop))
+            return control.stop.stop_requested() ? false : step_1_failed(params, loader->error);
         const auto& pp = pointsPerFile[fi];
         // number_of_points += pp.size();
         for (const auto& p : pp)
@@ -632,7 +708,9 @@ bool compute_step_1(
             "No trajectory poses after the initial points: the IMU data is missing or ends before the LiDAR data (" +
                 std::to_string(trajectory.size()) + " IMU poses in total)");
 
-    int threshold = params.threshold_nr_poses;
+    const int threshold = params.threshold_nr_poses;
+    if (threshold <= 0)
+        return step_1_failed(params, "Odometry window size must be positive");
 
     // the nodes: chunks of `threshold` poses; a long enough stretch at rest is one node ("merge") or chunks kept out of
     // the map ("skip_map_update")
@@ -669,6 +747,10 @@ bool compute_step_1(
 
     for (size_t i = 0; i < n_iter; i++)
     {
+        if (control.stop.stop_requested())
+            return false;
+        if (control.progress && i % 50 == 0)
+            control.report("prepare", i, n_iter);
         if (i % 50 == 0)
             std::cout << "\rrunning iterations: " << i + 1 << "/" << n_iter << std::endl << std::flush;
 
@@ -715,8 +797,8 @@ bool compute_step_1(
                     L.release(ppf, index);
                 else if (L.t_first[index] < t1) // may hold points in [t0, t1): load; the search below decides
                 {
-                    if (!L.ensure(ppf, index))
-                        return step_1_failed(params, L.error);
+                    if (!L.ensure(ppf, index, control.stop))
+                        return control.stop.stop_requested() ? false : step_1_failed(params, L.error);
                 }
             }
         }
@@ -745,7 +827,7 @@ bool compute_step_1(
         }
 
         // correct points timestamps
-        if (params.use_uniform_point_timestamps && wd.intermediate_trajectory_timestamps.size() > 2)
+        if (params.use_uniform_point_timestamps && !points.empty() && wd.intermediate_trajectory_timestamps.size() > 2)
         {
             double ts_begin = wd.intermediate_trajectory_timestamps[0].first;
             double ts_step = (wd.intermediate_trajectory_timestamps[wd.intermediate_trajectory_timestamps.size() - 1].first -
@@ -828,7 +910,7 @@ bool compute_step_1(
         {
             if (params.run_report)
                 params.run_report->pause(true);
-            while (pause)
+            while (pause && !control.stop.stop_requested())
                 std::this_thread::sleep_for(std::chrono::seconds(1));
             if (params.run_report)
                 params.run_report->pause(false);
@@ -861,18 +943,26 @@ bool compute_step_1(
                 segment.worker_indices.back());
     }
 
+    if (control.stop.stop_requested())
+        return false;
+    if (worker_data.empty())
+        return step_1_failed(params, "No odometry window has enough time-aligned LiDAR points");
+    control.report("prepare", n_iter, n_iter);
     if (params.run_report)
         params.run_report->cachePrepared();
     params.m_g = worker_data[0].intermediate_trajectory[0];
     return true;
 }
 
-void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params)
+void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, const OdometryControl& control)
 {
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Consistency);
     std::cout << "Point cloud consistency and trajectory smoothness START" << std::endl;
     for (int i = 0; i < params.num_constistency_iter; i++)
     {
+        if (control.stop.stop_requested())
+            return;
+        control.report("consistency", static_cast<size_t>(i), static_cast<size_t>(params.num_constistency_iter));
         std::cout << "Iteration " << i + 1 << " of " << params.num_constistency_iter << std::endl;
         for (int ii = 0; ii < worker_data.size(); ii++)
         {
@@ -880,11 +970,11 @@ void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryPa
         }
         if (!params.use_mutliple_gaussian)
         {
-            Consistency(worker_data, params);
+            Consistency(worker_data, params, control.stop);
         }
         else
         {
-            Consistency2(worker_data, params);
+            Consistency2(worker_data, params, control.stop);
         }
     }
     std::cout << "Point cloud consistency and trajectory smoothness FINISHED" << std::endl;
@@ -894,7 +984,11 @@ void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryPa
 }
 
 static bool write_result_files(
-    std::vector<WorkerData>& worker_data, LidarOdometryParams& params, const fs::path& outwd, double elapsed_time_s)
+    std::vector<WorkerData>& worker_data,
+    LidarOdometryParams& params,
+    const fs::path& outwd,
+    double elapsed_time_s,
+    const OdometryControl& control)
 {
     bool success = true;
     HDMAP_ZONE_SCOPE("save_result");
@@ -944,6 +1038,8 @@ static bool write_result_files(
 
     for (int i = 0; i < worker_data.size(); i++)
     {
+        if (control.stop.stop_requested())
+            return false;
         // a stretch at rest is a scan of its own, so steps 2 and 3 move it as one rigid body
         if (worker_data[i].stationary && counter > 0 && !flush_scan())
             return false;
@@ -1066,6 +1162,9 @@ static bool write_result_files(
     std::vector<std::vector<int>> index_poses;
     for (int i = 0; i < worker_data_concatenated.size(); i++)
     {
+        if (control.stop.stop_requested())
+            return false;
+        control.report("save", static_cast<size_t>(i), worker_data_concatenated.size());
         std::cout << "------------------------" << std::endl;
         fs::path path(outwd);
         std::string filename = ("scan_lio_" + std::to_string(i) + ".laz");
@@ -1239,7 +1338,12 @@ static bool write_result_files(
     return success;
 }
 
-bool save_result(std::vector<WorkerData>& worker_data, LidarOdometryParams& params, fs::path outwd, double elapsed_time_s)
+bool save_result(
+    std::vector<WorkerData>& worker_data,
+    LidarOdometryParams& params,
+    fs::path outwd,
+    double elapsed_time_s,
+    const OdometryControl& control)
 {
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Export);
     if (params.run_report)
@@ -1250,7 +1354,7 @@ bool save_result(std::vector<WorkerData>& worker_data, LidarOdometryParams& para
     bool success = false;
     try
     {
-        success = write_result_files(worker_data, params, outwd, elapsed_time_s);
+        success = write_result_files(worker_data, params, outwd, elapsed_time_s, control);
     } catch (const std::exception& error)
     {
         if (params.run_report)
@@ -1267,7 +1371,7 @@ bool save_result(std::vector<WorkerData>& worker_data, LidarOdometryParams& para
     return save_processing_results_json(params, outwd, elapsed_time_s) && success;
 }
 
-void filter_reference_buckets(LidarOdometryParams& params)
+void filter_reference_buckets(LidarOdometryParams& params, std::stop_token stop)
 {
     std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
     ++params.buckets_indoor_revision;
@@ -1275,6 +1379,8 @@ void filter_reference_buckets(LidarOdometryParams& params)
     NDTBucketMapType reference_buckets_out;
     for (const auto& b : params.buckets_indoor)
     {
+        if (stop.stop_requested())
+            return;
         if (b.second.number_of_points > 10)
         {
             Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(b.second.cov, Eigen::ComputeEigenvectors);
@@ -1297,6 +1403,8 @@ void filter_reference_buckets(LidarOdometryParams& params)
     NDTBucketMapType reference_buckets_out2;
     for (const auto& b : params.buckets_indoor)
     {
+        if (stop.stop_requested())
+            return;
         if (b.second.number_of_points > 10)
         {
             Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(b.second.cov, Eigen::ComputeEigenvectors);
@@ -1317,21 +1425,25 @@ void filter_reference_buckets(LidarOdometryParams& params)
     params.buckets_outdoor = reference_buckets_out2;
 }
 
-void save_trajectory_to_ascii(std::vector<WorkerData>& worker_data, std::string output_file_name)
+bool save_trajectory_to_ascii(const std::vector<WorkerData>& worker_data, const fs::path& output_file_name, std::stop_token stop)
 {
     ofstream file;
     file.open(output_file_name);
     for (const auto& wd : worker_data)
     {
+        if (stop.stop_requested())
+            return false;
         for (const auto& it : wd.intermediate_trajectory)
         {
             file << it(0, 3) << " " << it(1, 3) << " " << it(2, 3) << std::endl;
         }
     }
     file.close();
+    return static_cast<bool>(file);
 }
 
-void load_reference_point_clouds(const std::vector<std::string>& input_file_names, LidarOdometryParams& params)
+bool load_reference_point_clouds(
+    const std::vector<std::string>& input_file_names, LidarOdometryParams& params, const OdometryControl& control)
 {
     std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
     ++params.buckets_indoor_revision;
@@ -1345,15 +1457,19 @@ void load_reference_point_clouds(const std::vector<std::string>& input_file_name
 
     for (size_t i = 0; i < input_file_names.size(); i++)
     {
+        if (control.stop.stop_requested())
+            return false;
+        control.report("reference", i, input_file_names.size());
         std::cout << "loading reference point cloud from: " << input_file_names[i] << std::endl;
-        auto pp = load_point_cloud(input_file_names[i].c_str(), false, 0, 10000, {});
+        auto pp =
+            load_point_cloud(input_file_names[i].c_str(), false, 0, 10000, {}, nullptr, static_cast<bool>(control.progress), control.stop);
         std::cout << "loaded " << pp.size() << " reference points" << std::endl;
         params.reference_points.insert(std::end(params.reference_points), std::begin(pp), std::end(pp));
     }
 
     update_rgd(params.in_out_params_indoor, params.buckets_indoor, params.reference_points);
     update_rgd(params.in_out_params_outdoor, params.buckets_outdoor, params.reference_points);
-    // params.buckets_indoor = params.reference_buckets;
+    return !params.reference_points.empty();
 }
 
 std::string save_results_automatic(

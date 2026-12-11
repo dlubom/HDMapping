@@ -2,6 +2,7 @@
 
 #include <Core/point_clouds.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,12 @@ struct ControlPoint
     int index_to_pose; //!< Point cloud (scan) index of the source point; -1 if unlinked.
     bool is_z_0 = false;
 };
+
+//! True if the CP stores only a target and no source scan.
+inline bool is_unlinked(const ControlPoint& cp)
+{
+    return cp.index_to_pose == -1;
+}
 
 //! True if the CP is linked to a source point in an existing scan of point_clouds_container. Unlinked CPs only hold
 //! target coordinates and are left out of registration and optimization.
@@ -59,7 +66,7 @@ public:
     int add_unlinked(const std::vector<std::string>& names, const std::vector<Eigen::Vector2d>& positions_xy, double sigma_xy);
 
 #if WITH_GUI == 1
-    void imgui(PointClouds& point_clouds_container, const Eigen::Vector3f& rotation_center);
+    void imgui(PointClouds& point_clouds_container, const Eigen::Vector3f& rotation_center, const std::function<void()>& align = {});
     void render(const PointClouds& point_clouds_container, bool show_pc);
     void draw_ellipse(const Eigen::Matrix3d& covar, const Eigen::Vector3d& mean, const Eigen::Vector3f& color, float nstd = 1);
 #endif

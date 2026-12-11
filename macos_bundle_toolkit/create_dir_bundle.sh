@@ -42,6 +42,11 @@ BINARY_COUNT=0
 for binary in "$BUILD_BIN_DIR"/*; do
     if [ -f "$binary" ] && [ -x "$binary" ]; then
         binary_name=$(basename "$binary")
+        case "$binary_name" in
+            hdmapping_mcp|hdmapping_coordinator|hdmapping_worker)
+                grep -q '^1$' build/hdmapping-mcp-enabled.txt || continue
+                ;;
+        esac
         cp -p "$binary" "$BUNDLE_DIR/bin/"
         echo "  ✓ $binary_name"
         BINARY_COUNT=$((BINARY_COUNT + 1))
@@ -56,6 +61,23 @@ echo "  Total: $BINARY_COUNT executables copied"
 echo -e "${YELLOW}Step 3: Relocating and signing dynamic libraries...${NC}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 "$SCRIPT_DIR/bundle_macho.py" "$BUILD_BIN_DIR" "$BUNDLE_DIR"
+
+if grep -q '^1$' build/hdmapping-mcp-enabled.txt; then
+    for binary_name in hdmapping_mcp hdmapping_coordinator hdmapping_worker; do
+        if [ ! -x "$BUNDLE_DIR/bin/$binary_name" ]; then
+            echo "Error: MCP enabled but $binary_name was not built" >&2
+            exit 1
+        fi
+    done
+fi
+cp "$BUILD_BIN_DIR/hdmapping-orb-mur.fbow" "$BUNDLE_DIR/bin/"
+if ! IFS= read -r PROJ_DATABASE < build/hdmapping-proj-database.txt || [ ! -f "$PROJ_DATABASE" ]; then
+    echo "Error: the PROJ database selected by CMake is missing." >&2
+    exit 1
+fi
+# The bundled dylib resolves its database relative to lib/.
+mkdir -p "$BUNDLE_DIR/share/proj"
+cp "$PROJ_DATABASE" "$BUNDLE_DIR/share/proj/proj.db"
 
 # Count bundled dylibs
 shopt -s nullglob

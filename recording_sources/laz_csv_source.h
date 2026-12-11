@@ -21,16 +21,19 @@ void load_mandeye_imu(
     const std::filesystem::path& folder,
     int imu_number,
     Imu& imu_data,
-    std::vector<InputFileSpan>& imuSpans);
+    std::vector<InputFileSpan>& imuSpans,
+    bool validate = false,
+    std::stop_token stop = {});
 
 //! A Mandeye recording folder: lidarNNNN.laz chunks paired with imuNNNN.csv files by their last four stem characters,
 //! plus the optional calibration (.mjc or calibration .json), .sn file and MURATA_IMU folder.
 class LazCsvSource : public RecordingSource
 {
 public:
-    //! Sorts input_file_names, pairs the files and loads and checks the calibration; exits the process on a wrong
-    //! calibration file, as load_data always did. Returns null when there are not enough files or the folder is missing.
-    static std::unique_ptr<LazCsvSource> open(std::vector<std::string>& input_file_names, bool debugMsg);
+    //! Sorts input_file_names, pairs the files and loads the calibration.
+    //! Managed callers validate matching pairs and report invalid input as an exception.
+    static std::unique_ptr<LazCsvSource> open(
+        std::vector<std::string>& input_file_names, bool debugMsg, bool validate = false, std::stop_token stop = {});
 
     //! "Mandeye LAZ/CSV".
     static std::string name();
@@ -57,5 +60,7 @@ private:
     std::vector<std::string> csv_files_;
     std::string sn_file_;
     int imu_number_to_use_ = 0;
+    bool validate_ = false;
+    std::stop_token stop_;
     std::unordered_map<int, Eigen::Affine3d> calibration_;
 };

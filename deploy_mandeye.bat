@@ -48,6 +48,11 @@ rem Required applications and DLLs for the Windows release build.
 rem The release enables utility applications and leaves CLI tools and hd_mapper disabled.
 set "EXPECTED=camera_lidar_calibration.exe camera_lidar_intrinsics_calib.exe camera_lidar_trajectory_viewer.exe concatenate_multi_livox.exe lidar_odometry_step_1.exe livox_mid_360_intrinsic_calibration.exe mandeye_compare_trajectories.exe mandeye_mission_recorder_calibration.exe mandeye_raw_data_viewer.exe mandeye_single_session_viewer.exe multi_session_registration_step_3.exe multi_view_tls_registration_step_2.exe precision_forestry_tools.exe session_to_session_rigid_registration.exe session_uncertainty_calculation.exe split_multi_livox.exe freeglut.dll laszip3.dll opencv_world4130.dll proj_9_3.dll tbb12.dll z.dll"
 
+rem Require the MCP executables when enabled in this build.
+findstr /X /C:"1" "%REPO_ROOT%\build\hdmapping-mcp-enabled.txt" >nul 2>nul
+set "MCP_ENABLED=!errorlevel!"
+if "!MCP_ENABLED!"=="0" set "EXPECTED=!EXPECTED! hdmapping_mcp.exe hdmapping_coordinator.exe hdmapping_worker.exe"
+
 set "MISSING="
 for %%F in (%EXPECTED%) do (
     if not exist "%BUILD_DIR%\%%F" set "MISSING=!MISSING! %%F"
@@ -67,6 +72,17 @@ if not exist "%DEPLOY_DIR%\sample_data" mkdir "%DEPLOY_DIR%\sample_data"
 echo Copying executables and DLLs...
 xcopy /Y /Q "%BUILD_DIR%\*.exe" "%DEPLOY_DIR%\" >nul || exit /b 1
 xcopy /Y /Q "%BUILD_DIR%\*.dll" "%DEPLOY_DIR%\" >nul || exit /b 1
+
+rem Discard MCP executables copied from a previous MCP-enabled build.
+if not "!MCP_ENABLED!"=="0" (
+    for %%F in (hdmapping_mcp.exe hdmapping_coordinator.exe hdmapping_worker.exe) do (
+        if exist "%DEPLOY_DIR%\%%F" del "%DEPLOY_DIR%\%%F"
+    )
+)
+
+echo Copying BoW vocabulary...
+copy /Y "%BUILD_DIR%\hdmapping-orb-mur.fbow" "%DEPLOY_DIR%\hdmapping-orb-mur.fbow" >nul
+if errorlevel 1 exit /b 1
 
 echo Copying PROJ database (proj.db)...
 if exist "%PROJ_DB_SRC%" (
