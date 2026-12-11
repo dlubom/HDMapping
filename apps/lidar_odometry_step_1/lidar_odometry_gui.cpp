@@ -20,6 +20,7 @@
 #include "recording_source_factory.h"
 #include "render_cache.h"
 #include "trajectory_follow.h"
+#include "trajectory_propagation.h"
 
 #include <Core/export_laz.h>
 #include <Core/hash_utils.h>
@@ -154,19 +155,29 @@ void publish_processing_head(const Eigen::Vector3d& position)
     processing_head = Vector3{ p.x(), p.y(), p.z() };
 }
 
-void publish_trajectory_preview(const std::vector<WorkerData>& source, bool force)
+// first_unglued: nodes from this one on are shown glued onto the node before them (see LidarOdometryParams::publish_trajectory)
+void publish_trajectory_preview(const std::vector<WorkerData>& source, bool force, size_t first_unglued)
 {
     static auto last_update = std::chrono::steady_clock::time_point{}; // single producer, GUI only while the worker is stopped
+    static TrajectoryTail tail; // same single producer
     const auto now = std::chrono::steady_clock::now();
     if (!force && now - last_update < std::chrono::milliseconds(100))
         return;
+    first_unglued = std::max<size_t>(first_unglued, 1);
+    if (first_unglued >= source.size())
+        tail.clear();
+    else if (first_unglued == 1 || !tail.fits(source)) // a new run: the reference is glued once, before odometry moves any node
+        tail.build(source);
     auto preview = std::make_shared<std::vector<WorkerData>>(source.size());
     for (size_t i = 0; i < source.size(); ++i)
     {
-        (*preview)[i].intermediate_trajectory = source[i].intermediate_trajectory;
+        if (i < first_unglued)
+            (*preview)[i].intermediate_trajectory = source[i].intermediate_trajectory;
         (*preview)[i].intermediate_trajectory_prediction = source[i].intermediate_trajectory_prediction;
         (*preview)[i].imu_prediction_vector = source[i].imu_prediction_vector;
     }
+    if (first_unglued < source.size())
+        tail.place(source, first_unglued, *preview);
     std::shared_ptr<const std::vector<WorkerData>> published = std::move(preview);
     {
         std::scoped_lock lock(trajectory_preview_mutex);
@@ -772,7 +783,7 @@ void step1(const std::string& input_folder_name, const std::atomic<bool>& loPaus
         {
             release_raw_clouds(pointsPerFile, params); // nothing after step 1 reads them
             step_1_done = true;
-            publish_trajectory_preview(worker_data, true);
+            publish_trajectory_preview(worker_data, true, worker_data.size());
         }
         else
             std::cerr << "Lidar odometry step 1 failed (see the messages above)" << std::endl;
@@ -790,7 +801,7 @@ void step2(const std::atomic<bool>& loPause)
 {
     double ts_failure = 0.0;
     const bool success = compute_step_2(worker_data, params, ts_failure, loProgress, loPause, full_debug_messages, loParked);
-    publish_trajectory_preview(worker_data, true);
+    publish_trajectory_preview(worker_data, true, worker_data.size());
     if (success)
         step_2_done = true;
     else
@@ -2072,7 +2083,7 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
         SetWindowTitle((winTitle + " - " + fs::path(folder).filename().string()).c_str());
     }
     if (folder.empty())
-        publish_trajectory_preview(worker_data, true);
+        publish_trajectory_preview(worker_data, true, worker_data.size());
     loLoading = !folder.empty();
     loRunning = true;
     pipelineThread = std::thread(
