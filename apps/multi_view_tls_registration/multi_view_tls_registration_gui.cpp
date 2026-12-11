@@ -41,6 +41,7 @@
 #include <Core/fmt_filesystem.hpp>
 #include <Core/gnss.h>
 #include <Core/icp.h>
+#include <Core/kml_placemarks.h>
 #include <Core/manual_pose_graph_loop_closure.h>
 #include <Core/ndt.h>
 #include <Core/observation_picking.h>
@@ -2411,7 +2412,7 @@ void loop_closure_gui()
         ImGui::Text(" after: ");
         ImGui::SameLine();
 
-        ImGui::SliderInt("##ts", &num_edge_extended_after, index_loop_closure_target, static_cast<int>(point_cloud_upper));
+        ImGui::SliderInt("##ts", &num_edge_extended_after, 0, static_cast<int>(point_cloud_upper));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("min 0; max %zu", point_cloud_upper);
         ImGui::SameLine();
@@ -2880,6 +2881,93 @@ void lio_segments_gui()
 // All three keys are optional: an older session without them just loads with
 // empty GNSS/TUM tracks and the from-first-pose origin behaviour, as before.
 // -----------------------------------------------------------------------------
+// GCPs and CPs from a Google Earth KMZ/KML file. Points are WGS84 and are projected with the session's ENU origin. The
+// first source to set that origin keeps it: if GNSS wasn't loaded, the first placemark becomes the origin and a later
+// "GNSS > Load GNSS" keeps it. KML heights are ignored (Google Earth clamps them to the ground), so the points are
+// imported unlinked with unknown height: the user links each GCP to a trajectory node, or each CP to a picked point,
+// and sets Z from it.
+static double gcp_import_sigma_xy = 2.0;
+static double cp_import_sigma_xy = 2.0;
+
+//! Point placemarks of a KMZ/KML file, projected to the session frame.
+struct KmlPositions
+{
+    std::vector<std::string> names;
+    std::vector<Eigen::Vector2d> positions_xy;
+};
+
+static std::optional<KmlPositions> loadKmlPositions(const std::string& file_name)
+{
+    const auto placemarks = kml::load_point_placemarks(std::filesystem::path(file_name));
+    if (!placemarks)
+    {
+        spdlog::error("Can't read KML/KMZ file '{}'", file_name);
+        return std::nullopt;
+    }
+    if (placemarks->empty())
+    {
+        spdlog::warn("No point placemarks in '{}'", file_name);
+        return std::nullopt;
+    }
+
+    GNSS& gnss = tls_registration.gnss;
+    if (gnss.WGS84ReferenceLatitude == 0.0 && gnss.WGS84ReferenceLongitude == 0.0)
+    {
+        gnss.WGS84ReferenceLatitude = placemarks->front().latitude_deg;
+        gnss.WGS84ReferenceLongitude = placemarks->front().longitude_deg;
+        gnss.setWGS84ReferenceFromFirstPose = false;
+        spdlog::info(
+            "No WGS84 reference yet: set it from placemark '{}' (lat {:.8f}, lon {:.8f})",
+            placemarks->front().name,
+            gnss.WGS84ReferenceLatitude,
+            gnss.WGS84ReferenceLongitude);
+    }
+
+    KmlPositions result;
+    std::vector<Eigen::Vector3d> lla;
+    for (const auto& p : *placemarks)
+    {
+        lla.emplace_back(p.latitude_deg, p.longitude_deg, gnss.topocentric_reference_height());
+        result.names.push_back(p.name);
+    }
+    const auto enu = gnss.project_lla_using_proj(lla);
+    if (enu.size() != lla.size())
+    {
+        spdlog::error("Can't project KML points to the session frame (PROJ failed)");
+        return std::nullopt;
+    }
+
+    for (const auto& e : enu)
+        result.positions_xy.push_back(e.head<2>() - session.point_clouds_container.offset.head<2>());
+    return result;
+}
+
+static void importGroundControlPointsFromKml(const std::string& file_name)
+{
+    const auto kml_positions = loadKmlPositions(file_name);
+    if (!kml_positions)
+        return;
+    const int added = session.ground_control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, gcp_import_sigma_xy);
+    spdlog::info(
+        "Imported {} of {} point(s) from '{}' as unlinked GCPs. Link each to a trajectory node and set its Z",
+        added,
+        kml_positions->names.size(),
+        file_name);
+}
+
+static void importControlPointsFromKml(const std::string& file_name)
+{
+    const auto kml_positions = loadKmlPositions(file_name);
+    if (!kml_positions)
+        return;
+    const int added = session.control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, cp_import_sigma_xy);
+    spdlog::info(
+        "Imported {} of {} point(s) from '{}' as unlinked CPs. Link each to a picked point and set its Z",
+        added,
+        kml_positions->names.size(),
+        file_name);
+}
+
 static void writeGnssTumToSessionFile(const std::string& path, const GNSS& gnss, const TUM& tum)
 {
     try
@@ -3095,7 +3183,8 @@ void loadSessionFromPath(const std::string& path)
 
         [[maybe_unused]] pfd::message message(
             "Load session",
-            "Unsupported file:\n" + path + "\n\nDrop a session file (*.mjs/*.json) or e57 file(s).",
+            "Unsupported file:\n" + path +
+                "\n\nDrop a session file (*.mjs/*.json), e57 file(s) or, with a session loaded, KMZ/KML file(s).",
             pfd::choice::ok,
             pfd::icon::error);
         message.result();
@@ -3497,11 +3586,45 @@ void openE57(bool fillInSession)
 // is used, matching the old drop behavior). One or more E57 files are imported together via
 // loadE57Files() -- same as multi-selecting them in the "Open e57" file dialog, so the drop
 // honors "Downsample during load" (tls_registration.is_decimate/bucket_x/y/z) exactly like that
-// dialog does. Any other extension falls back to loadSessionFromPath()'s "unsupported" message.
+// dialog does. KMZ/KML files are imported into the loaded session as unlinked CPs if the Control Point window is
+// open, like "Import CPs from KMZ/KML", else as unlinked GCPs, like "Import GCPs from KMZ/KML". Any other extension
+// falls back to loadSessionFromPath()'s "unsupported" message.
 void loadDroppedFiles(const std::vector<std::string>& paths)
 {
     if (paths.empty())
         return;
+
+    const auto is_kml = [](const std::string& p)
+    {
+        const std::string ext = lowerExtension(p);
+        return ext == ".kmz" || ext == ".kml";
+    };
+    if (is_kml(paths[0]))
+    {
+        const bool as_control_points = session.control_points.is_imgui;
+        const char* what = as_control_points ? "CPs" : "GCPs";
+        if (session.point_clouds_container.point_clouds.empty())
+        {
+            spdlog::error("Can't import {} from '{}': load a session first", what, paths[0]);
+            [[maybe_unused]] pfd::message message(
+                std::string("Import ") + what, "Load a session before dropping a KMZ/KML file.", pfd::choice::ok, pfd::icon::error);
+            message.result();
+            return;
+        }
+        for (const auto& p : paths)
+        {
+            if (!is_kml(p))
+                spdlog::warn("Ignoring non-KMZ/KML file dropped alongside KMZ/KML file(s): '{}'", p);
+            else if (as_control_points)
+                importControlPointsFromKml(p);
+            else
+                importGroundControlPointsFromKml(p);
+        }
+        setLocationHintFromFile(paths.back());
+        if (!as_control_points)
+            session.ground_control_points.is_imgui = true;
+        return;
+    }
 
     if (lowerExtension(paths[0]) == ".e57")
     {
@@ -4427,21 +4550,48 @@ void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& cent
 // no BeginMode3D needed). Name/height text labels are handled separately by
 // renderGroundControlPointsLabels() (2D screen-space DrawText, same
 // reasoning as renderLoopClosureLabels()).
+// Marks the GCP whose Link/Remove button is hovered in the GCP window: a sphere and a tall beacon line so it can be
+// found at any zoom, yellow for Link (plus a preview line to the picked node), red for Remove.
+static void renderHoveredGroundControlPoint(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
+{
+    using HoverAction = GroundControlPoints::HoverAction;
+    const int index = ground_control_points.hovered_gcp_index;
+    if (!ground_control_points.is_imgui || ground_control_points.hovered_action == HoverAction::None || index < 0 ||
+        static_cast<size_t>(index) >= ground_control_points.gpcs.size())
+        return;
+
+    const auto& gcp = ground_control_points.gpcs[index];
+    const Vector3 top{ static_cast<float>(gcp.x), static_cast<float>(gcp.y), static_cast<float>(gcp.z + gcp.lidar_height_above_ground) };
+    const Color color = ground_control_points.hovered_action == HoverAction::Remove ? RED : YELLOW;
+    constexpr float beacon_height = 5.0f;
+
+    DrawSphere(top, 0.15f, Fade(color, 0.6f));
+    DrawLine3D(top, Vector3{ top.x, top.y, top.z + beacon_height }, color);
+
+    if (ground_control_points.hovered_action == HoverAction::Link)
+    {
+        GroundControlPoint picked{};
+        picked.index_to_node_inner = ground_control_points.picking_mode_index_to_node_inner;
+        picked.index_to_node_outer = ground_control_points.picking_mode_index_to_node_outer;
+        if (is_linked(picked, point_clouds_container))
+        {
+            const auto& pc = point_clouds_container.point_clouds[picked.index_to_node_inner];
+            const Eigen::Vector3d n = pc.m_pose * pc.local_trajectory[picked.index_to_node_outer].m_pose.translation();
+            const Vector3 node{ static_cast<float>(n.x()), static_cast<float>(n.y()), static_cast<float>(n.z()) };
+            DrawSphere(node, 0.1f, Fade(color, 0.6f));
+            DrawLine3D(node, top, color);
+        }
+    }
+}
+
 void renderGroundControlPoints(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
 {
+    renderHoveredGroundControlPoint(ground_control_points, point_clouds_container);
+
     for (const auto& gcp : ground_control_points.gpcs)
     {
-        if (gcp.index_to_node_inner < 0 || static_cast<size_t>(gcp.index_to_node_inner) >= point_clouds_container.point_clouds.size())
-        {
-            continue;
-        }
-        const auto& pc = point_clouds_container.point_clouds[gcp.index_to_node_inner];
-        if (gcp.index_to_node_outer < 0 || static_cast<size_t>(gcp.index_to_node_outer) >= pc.local_trajectory.size())
-        {
-            continue;
-        }
-
-        Eigen::Vector3d c = pc.m_pose * pc.local_trajectory[gcp.index_to_node_outer].m_pose.translation();
+        // An unlinked GCP is drawn without the connector to its trajectory node.
+        const bool linked = is_linked(gcp, point_clouds_container);
         float h = static_cast<float>(gcp.lidar_height_above_ground);
         Vector3 g{ static_cast<float>(gcp.x), static_cast<float>(gcp.y), static_cast<float>(gcp.z) };
 
@@ -4455,11 +4605,16 @@ void renderGroundControlPoints(const GroundControlPoints& ground_control_points,
 
         DrawLine3D(g, Vector3{ g.x, g.y, g.z + h }, markColor);
 
-        const Color connectorColor{ 0, 77, 153, 255 }; // was glColor3f(0.0f, 0.3f, 0.6f)
-        DrawLine3D(
-            Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) },
-            Vector3{ g.x, g.y, g.z + h },
-            connectorColor);
+        if (linked)
+        {
+            const auto& pc = point_clouds_container.point_clouds[gcp.index_to_node_inner];
+            const Eigen::Vector3d c = pc.m_pose * pc.local_trajectory[gcp.index_to_node_outer].m_pose.translation();
+            const Color connectorColor{ 0, 77, 153, 255 }; // was glColor3f(0.0f, 0.3f, 0.6f)
+            DrawLine3D(
+                Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) },
+                Vector3{ g.x, g.y, g.z + h },
+                connectorColor);
+        }
 
         if (ground_control_points.draw_uncertainty)
         {
@@ -4730,13 +4885,6 @@ void renderControlPoints(const ControlPoints& control_points, PointClouds& point
 
     for (const auto& cp : control_points.cps)
     {
-        if (cp.index_to_pose < 0 || static_cast<size_t>(cp.index_to_pose) >= pointClouds.size())
-        {
-            continue;
-        }
-
-        Eigen::Vector3d p(cp.x_source_local, cp.y_source_local, cp.z_source_local);
-        Eigen::Vector3d c = pointClouds[cp.index_to_pose].m_pose * p;
         Vector3 g{ static_cast<float>(cp.x_target_global), static_cast<float>(cp.y_target_global), static_cast<float>(cp.z_target_global) };
 
         DrawLine3D(Vector3{ g.x - 0.05f, g.y, g.z }, Vector3{ g.x + 0.05f, g.y, g.z }, markColor);
@@ -4746,7 +4894,13 @@ void renderControlPoints(const ControlPoints& control_points, PointClouds& point
         // Original's 5th line pair was glVertex3f(g,g) twice -- a
         // degenerate zero-length segment that draws nothing. Dropped.
 
-        DrawLine3D(Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) }, g, connectorColor);
+        // An unlinked CP has no source point, so it is drawn without the connector.
+        if (cp.index_to_pose >= 0 && static_cast<size_t>(cp.index_to_pose) < pointClouds.size())
+        {
+            const Eigen::Vector3d c =
+                pointClouds[cp.index_to_pose].m_pose * Eigen::Vector3d(cp.x_source_local, cp.y_source_local, cp.z_source_local);
+            DrawLine3D(Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) }, g, connectorColor);
+        }
 
         if (control_points.draw_uncertainty)
         {
@@ -5607,13 +5761,55 @@ void display()
                 ImGui::Checkbox("Show all scans (gray)", &cp_show_all_scans);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Off: only the active scan. On: all scans as context; CP picking still uses the active scan");
+
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::InputDouble("Imported CP sigma XY [m]", &cp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Horizontal sigma of imported CPs. Google Earth imagery is typically good to a few meters");
+                if (ImGui::Button("Import CPs from KMZ/KML"))
+                {
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    if (!file_name.empty())
+                        importControlPointsFromKml(file_name);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Point placemarks (e.g. from Google Earth) become unlinked CPs; KML heights are ignored.\n"
+                        "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
             }
             ImGui::End();
         }
     }
 
     if (session.ground_control_points.is_imgui)
+    {
         session.ground_control_points.imgui(session.point_clouds_container);
+
+        // Appends to the same "Ground Control Point" window GroundControlPoints::imgui() just built.
+        if (session.ground_control_points.is_imgui)
+        {
+            if (ImGui::Begin("Ground Control Point", &session.ground_control_points.is_imgui))
+            {
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::InputDouble("Imported GCP sigma XY [m]", &gcp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Horizontal sigma of imported GCPs. Google Earth imagery is typically good to a few meters");
+                if (ImGui::Button("Import GCPs from KMZ/KML"))
+                {
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    if (!file_name.empty())
+                        importGroundControlPointsFromKml(file_name);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Point placemarks (e.g. from Google Earth) become unlinked GCPs; KML heights are ignored.\n"
+                        "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
+            }
+            ImGui::End();
+        }
+    }
 
     // Commits a still-running drag whose gizmo won't be processed this frame.
     commitGizmoDragIfOrphaned();
@@ -7889,10 +8085,10 @@ int main(int argc, char* argv[])
             if (wheelMove != 0.0f)
                 wheel(0, wheelMove > 0.0f ? 1 : -1, mx, my);
 
-            // Drag & drop a session file (*.mjs/*.json) or one or more e57 file(s) onto the window to load
-            // them. raylib's GLFW backend surfaces OS drag & drop the same way on Windows, Linux and macOS,
-            // so no platform-specific code is needed here. loadDroppedFiles() reports unsupported drops via
-            // a message box instead of silently ignoring them.
+            // Drag & drop a session file (*.mjs/*.json), one or more e57 file(s), or KMZ/KML file(s) (GCPs, or CPs
+            // with the Control Point window open, into the loaded session) onto the window to load them. raylib's GLFW backend surfaces OS
+            // drag & drop the same way on Windows, Linux and macOS, so no platform-specific code is needed here. loadDroppedFiles() reports
+            // unsupported drops via a message box instead of silently ignoring them.
             if (IsFileDropped())
             {
                 FilePathList dropped_files = LoadDroppedFiles();
