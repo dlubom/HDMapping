@@ -682,6 +682,7 @@ bool compute_step_1(
         wd.intermediate_trajectory_timestamps.reserve(node_size);
         wd.imu_om_fi_ka.reserve(node_size);
         wd.raw_imu_data.reserve(node_size);
+        wd.imu_gravity_axis.reserve(node_size);
         // a merged stretch at rest: every pose is the first one, so the node stays rigid when the trajectory is propagated
         wd.stationary = nodes[i].segment >= 0 && stationary_mode == StationaryMode::Merge;
         wd.skip_map_update = nodes[i].segment >= 0 && stationary_mode == StationaryMode::SkipMapUpdate;
@@ -698,6 +699,8 @@ bool compute_step_1(
             wd.imu_om_fi_ka.emplace_back(tb.om, tb.fi, tb.ka);
 
             wd.raw_imu_data.emplace_back(raw_imu_data[idx]);
+            // from the AHRS matrix, not from tb: the angles lose accuracy near fi = +-90 deg
+            wd.imu_gravity_axis.emplace_back(poses[idx].linear().row(2).transpose().normalized());
         }
 
         std::vector<Point3Di> points;

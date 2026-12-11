@@ -126,7 +126,9 @@ public:
         { "current_output_dir", &LidarOdometryParams::current_output_dir },
         { "working_directory_preview", &LidarOdometryParams::working_directory_preview },
         { "use_imu_preintegration", &LidarOdometryParams::use_imu_preintegration },
-        { "imu_preintegration_method", &LidarOdometryParams::imu_preintegration_method }
+        { "imu_preintegration_method", &LidarOdometryParams::imu_preintegration_method },
+        { "use_imu_gravity_constraint", &LidarOdometryParams::use_imu_gravity_constraint },
+        { "imu_gravity_constraint_1_sigma_deg", &LidarOdometryParams::imu_gravity_constraint_1_sigma_deg }
     };
 
     // Special handling for TaitBryanPose members
@@ -225,6 +227,7 @@ public:
             "rgd_sf_sigma_fi_deg",
             "rgd_sf_sigma_ka_deg" } },
         { "imu_preintegration", { "use_imu_preintegration", "imu_preintegration_method" } },
+        { "imu_gravity_constraint", { "use_imu_gravity_constraint", "imu_gravity_constraint_1_sigma_deg" } },
         { "paths", { "current_output_dir", "working_directory_preview" } },
         { "misc", { "clear_color" } }
     };
