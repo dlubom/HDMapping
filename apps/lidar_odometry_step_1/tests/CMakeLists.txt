@@ -18,6 +18,7 @@ add_executable(lidar_odometry_step_1_tests
     test_mlvx_calib.cpp
     test_lidar_gaps.cpp
     test_trajectory_length.cpp
+    test_plan_nodes.cpp
     test_imu_gravity_constraint.cpp
     test_skipped_window_rotation.cpp
     test_revisit_slip_correction.cpp
