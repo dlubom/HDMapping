@@ -191,3 +191,77 @@ class Replay(unittest.TestCase):
             write(root / "blind.json", {"quality": "identical"})
             with self.assertRaises(ValueError):
                 verify(root)
+
+
+class Coverage(unittest.TestCase):
+    def results(self):
+        rows = []
+        for p in ["win", "linux", "deb", "mac"]:
+            rows.append(
+                dict(
+                    platform=p,
+                    stage="pilot",
+                    variant="base",
+                    ref="base",
+                    fixture="abc",
+                    limits={"graph": {"exact": True}},
+                    durations=[1200] * 2,
+                    quality="identical",
+                    repeatable=True,
+                )
+            )
+            for v, pipe, pack in [("a", 0.12, 0.01), ("b", 0.01, 0.12)]:
+                for k in range(3):
+                    rows.append(
+                        dict(
+                            platform=p,
+                            cpu="test",
+                            stage="survey" if not k else "confirm",
+                            variant=v,
+                            ref="base",
+                            gain={"pipeline_s": pipe, "to_package_s": pack},
+                            quality="identical",
+                            order="ABBA",
+                        )
+                    )
+        return rows
+
+    def test_validate_in_complete_sets_across_platforms(self):
+        from campaign import schedule
+
+        jobs, _ = schedule("validate", self.results(), 2204)
+        self.assertEqual(len(jobs), 12)
+        self.assertEqual({j["platform"] for j in jobs}, {"win", "linux", "deb", "mac"})
+        self.assertEqual({j["variant"] for j in jobs}, {"a"})
+
+    def test_unconfirmed_slowdown_skips_validation(self):
+        from campaign import schedule
+
+        rows = self.results()
+        rows[2]["gain"]["pipeline_s"] = -0.025
+        jobs, _ = schedule("validate", rows, 8200)
+        self.assertFalse(any(j["platform"] == "win" and j["variant"] == "a" for j in jobs))
+
+    def test_missing_pilot_retries_once(self):
+        from campaign import schedule
+
+        rows = [r for r in self.results() if r["platform"] != "mac"]
+        jobs, _ = schedule("survey", rows, 8000)
+        self.assertEqual([j["order"] for j in jobs if j["platform"] == "mac"], ["AA"])
+        jobs, _ = schedule("refine", rows, 8000)
+        self.assertFalse(any(j["platform"] == "mac" for j in jobs))
+
+    def test_refuse_history_from_prior_attempt(self):
+        from unittest.mock import patch
+
+        from campaign import reduce
+        from measurements import write
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict("os.environ", {"BENCH_SHA": "same", "GITHUB_RUN_ATTEMPT": "2"}),
+        ):
+            src = Path(d) / "sources"
+            write(src / "plan.json", dict(attempt="1", jobs=[], deferred=[]))
+            with self.assertRaises(ValueError):
+                reduce("survey", src, Path(d) / "report")

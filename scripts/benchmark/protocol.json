@@ -8,7 +8,7 @@
     "long-corridor":"aebeeab1f6805dd03b821ea33e2d375a",
     "outdoor-urk":"e747e46e39ce18cdec25e818b9dde813"
   },
-  "step2":{"threads":2,"voxel":0.35,"methods":{"icp":3,"ndt":6,"plane":3,"pgslam":6},"isolated_clouds":8},
+  "step2":{"threads":2,"seed":35,"voxel":0.35,"methods":{"icp":3,"ndt":6,"plane":3,"pgslam":6},"isolated_clouds":8},
   "step3":{"iterations":100,"voxel":0.35,"sigma_m":0.01,"sigma_deg":0.1},
   "pairs":[[2,42],[10,13],[37,35]],
   "holdouts":["long-corridor","underground-garage","outdoor-urk"],

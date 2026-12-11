@@ -110,7 +110,7 @@ jobs:
         with:
           id: ${{ matrix.item.id }}
           platform: ${{ matrix.item.platform }}
-          stage: survey
+          stage: ${{ matrix.item.stage }}
 
   plan-refine:
     name: Plan refine

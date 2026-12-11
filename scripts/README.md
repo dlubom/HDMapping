@@ -107,9 +107,10 @@ The reducer reads completed jobs and manifests, charges missing results conserva
 The 10,000 runner-minute envelope counts elapsed runner minutes across platforms, independent of price.
 The planner reserves 70 minutes for coordination, uses at most four simultaneous comparisons, targets 300 minutes
 per job and caps its timeout at 330. It budgets by timeout, then releases unused minutes at each boundary.
-A missing pilot blocks that platform. A failed comparison leaves other comparisons running.
+A missing pilot gets one retry during the survey. A second absence blocks that platform. A failed comparison leaves other comparisons running.
 `gh run cancel "$run" -R dlubom/HDMapping` stops a campaign. Download completed artifacts first when possible.
-A rerun uses the same revision and counts towards the budget. Before retrying, check the remaining envelope
+Only rerun a whole campaign. Partial reruns cannot reuse earlier states. Job results and seeds are
+scoped by attempt. A full rerun uses the same revision and counts towards the budget. Before retrying, check the remaining envelope
 against the **entire** cost of repeated and downstream jobs. Never mix revisions, attempts of one pair,
 or regenerated fixtures. A new label event starts a new budget and requires a new decision.
 Keep an incomplete report when the budget or fixture lifetime is exhausted.
@@ -152,7 +153,7 @@ is the built product. Postprocessing, integrity checks, downloads and data copie
 | E11–12 | Clang, clang-cl, lld and mold where available |
 | E13 | GCC and Apple PGO with separate flat-room training and profile checks |
 | E14 | FP contraction off, MSVC strict and exploratory fast math |
-| E15 | Parallelism, Ninja, faster ZIP, DEB or DMG compression |
+| E15 | Parallelism, Ninja, ZIP Fastest, DEB Zstandard or DMG ULFO compression |
 | D01–04 | Disable Eigen vectorization, contraction, FMA or the suspect LTO/fast math option relative to the changed build |
 
 `training.py` uses two disjoint windows of the single flat-room traversal for graph training. It never uses the
@@ -175,7 +176,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DHD_BENCHMARK=ON
 cmake --build build --config Release --target multi_view_tls_registration_step_2 multi_session_registration_step_3
 ~~~
 
-For a local replay, extract `fixture-<platform>` outside the repository. Copy it to a new directory per run.
+For a local replay, extract `fixture-<attempt>-<platform>` outside the repository. Copy it to a new directory per run.
 `pipeline.py` calls the two existing applications with `--benchmark /absolute/config.json`. This writes
 `session_poses.mrp` **in place**. Use only disposable copies. For Step 3 keep the project beside
 `trial-1/session.mjs` and `trial-2/session.mjs`. For Step 2 use the isolated `step2/session.mjs`.
@@ -189,7 +190,7 @@ Example configurations follow. Replace the paths and use different output files 
 {"input":"/tmp/copy/calibration.mjp","out":"/tmp/graph.json","iterations":100,"voxel":0.35,"sigma_m":0.01,"sigma_deg":0.1}
 ~~~
 
-The other isolated methods are ndt (6 iterations), plane (3) and pgslam (6).
+The other isolated methods are ndt (6 iterations), plane (3) and pgslam (6, add `"seed":35` to its configuration).
 Full-chain time sums Step 1 and ICP for both full trials plus Step 3 once. Do not add P05 again.
 
 ### Reading evidence and investigating a regression

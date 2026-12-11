@@ -4,10 +4,11 @@ import json
 import math
 import os
 import sys
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from analysis_report import rankings, render
+from analysis_report import eligible, rankings, render
 from builds import EXPERIMENTS, TOOLS
 from fixtures import SPEC
 from measurements import read, write
@@ -37,23 +38,40 @@ def rounds(minutes):
 def allocate(jobs, budget):
     ready = []
     waiting = []
+    batches = defaultdict(list)
     for item in jobs:
-        if item["minutes"] <= min(budget, SPEC["hard_min"]):
-            ready.append(item)
-            budget -= item["minutes"]
+        # Keep split AB/BA, confirmations and holdout sets together.
+        if item.get("stage") in ("confirm", "validate"):
+            key = (item["priority"], item["platform"], item["variant"])
         else:
-            waiting.append(item)
+            key = item["id"].rsplit("-", 1)[0]
+        batches[key].append(item)
+    for batch in sorted(batches.values(), key=lambda group: group[0].get("priority", 0)):
+        cost = sum(item["minutes"] for item in batch)
+        if cost <= budget and all(item["minutes"] <= SPEC["hard_min"] for item in batch):
+            ready.extend(batch)
+            budget -= cost
+        else:
+            waiting.extend(batch)
     return ready, waiting
 
 
-def candidates(rows, p):
-    relevant = [r for r in rows if r["platform"] == p and r["stage"] in ("survey", "refine") and r["ref"] == "base"]
+def candidates(rows, p, confirmed):
+    relevant = [
+        r
+        for r in rows
+        if r["platform"] == p
+        and r["stage"] in (("survey", "refine", "confirm") if confirmed else ("survey", "refine"))
+        and r["ref"] == "base"
+    ]
     for metric in ("pipeline_s", "to_package_s"):
         ranked = [
             s
             for s in rankings(relevant)
             if s["metric"] == metric
             and s["clean"]
+            and s["balanced"]
+            and (not confirmed or eligible(s))
             and s["median"] >= SPEC["minimum_gain"]
             and "fast" not in s["variant"]
         ]
@@ -66,6 +84,9 @@ def next_wave(stage, rows):
         for p in TOOLS:
             yield job(p, "E00", "base")
     if stage == "survey":
+        for p in TOOLS:
+            if not any(r["platform"] == p and r["stage"] == "pilot" for r in rows):
+                yield job(p, "E00", "base")
         yield from experiments()
     for p in TOOLS:
         items = [r for r in rows if r["platform"] == p and r["stage"] == "survey"]
@@ -104,7 +125,7 @@ def next_wave(stage, rows):
                 yield job(p, "R01", max(noisy, key=lambda r: r["gain"]["pipeline_s"])["variant"])
         if stage in ("confirm", "validate"):
             seen = set()
-            for s in candidates(rows, p):
+            for s in candidates(rows, p, stage == "validate"):
                 v = s["variant"]
                 if v in seen:
                     continue
@@ -116,10 +137,10 @@ def next_wave(stage, rows):
                 ]
                 if stage == "confirm":
                     for i in range(max(0, SPEC["confirmations"] - len(runs))):
-                        yield job(p, f"F{i + 1:02}", v)
+                        yield dict(job(p, f"F{i + 1:02}", v), priority=len(seen) - 1)
                 elif len(runs) >= SPEC["confirmations"] and all(i["quality"] == "identical" for i in runs):
                     for idx, name in enumerate(SPEC["holdouts"]):
-                        yield dict(job(p, "V0" + str(idx + 1), v), dataset=name)
+                        yield dict(job(p, "V0" + str(idx + 1), v), dataset=name, priority=len(seen) - 1)
 
 
 def schedule(stage, rows, remaining):
@@ -129,7 +150,8 @@ def schedule(stage, rows, remaining):
         p = spec["platform"]
         code = f"{stage}-{p}-{spec['group']}-{spec['variant']}-vs-{spec['ref']}"
         pilot = next((r for r in rows if r["stage"] == "pilot" and r["platform"] == p and r.get("limits")), None)
-        if not pilot and stage != "pilot":
+        phase = "pilot" if spec["group"] == "E00" else stage
+        if not pilot and phase != "pilot":
             skipped.append(code + " (E00 unavailable)")
             continue
         period = math.ceil(1.2 * max(pilot["durations"]) / 60) if pilot else 135
@@ -137,7 +159,7 @@ def schedule(stage, rows, remaining):
             period += 40
         if stage == "validate":
             period = max(period, 70)
-        orders = ["AA"] if stage == "pilot" else ["AB"] if stage == "validate" else rounds(period)
+        orders = ["AA"] if phase == "pilot" else ["AB"] if stage == "validate" else rounds(period)
         for i, order in enumerate(orders):
             planned = period * len(order)
             if planned > SPEC["job_min"]:
@@ -147,7 +169,7 @@ def schedule(stage, rows, remaining):
                 dict(
                     spec,
                     id=code + "-" + str(i),
-                    stage=stage,
+                    stage=phase,
                     order=order,
                     minutes=min(SPEC["hard_min"], planned + 30),
                     limits=pilot["limits"] if pilot else {},
@@ -179,18 +201,21 @@ def billed(jobs):
 
 
 def reduce(stage, source, dest):
+    attempt = os.getenv("GITHUB_RUN_ATTEMPT", "1")
     rows = []
     waiting = []
     spent = 0
     for path in sorted(source.glob("**/result.json")):
         r = read(path)
-        if r["sha"] != os.environ["BENCH_SHA"]:
-            raise ValueError("Different source revision")
+        if r["sha"] != os.environ["BENCH_SHA"] or r.get("attempt") != attempt:
+            raise ValueError("Different source revision or attempt")
         rows.append(r)
         spent += r["charged"]
     missing = set()
     for plan in source.glob("**/plan.json"):
         state = read(plan)
+        if state.get("attempt") != attempt:
+            raise ValueError("Different planning attempt")
         waiting += state["deferred"]
         for j in state["jobs"]:
             if not any(r["id"] == j["id"] for r in rows):
@@ -198,7 +223,11 @@ def reduce(stage, source, dest):
                 spent += j["minutes"]
                 missing.add((j["platform"], j["variant"], j["ref"]))
     for row in rows:
-        if (row["platform"], row["variant"], row["ref"]) in missing and row["quality"] == "identical":
+        if (
+            row["stage"] != "pilot"
+            and (row["platform"], row["variant"], row["ref"]) in missing
+            and row["quality"] == "identical"
+        ):
             row["quality"] = "incomplete"
     actual, uploads = billed(read("billing.json")) if Path("billing.json").exists() else (0, {})
     for row in rows:
@@ -210,7 +239,15 @@ def reduce(stage, source, dest):
     jobs, deferred = schedule(stage, rows, remaining)
     write(
         dest / "plan.json",
-        dict(stage=stage, jobs=jobs, deferred=deferred, spent=spent, elapsed_minutes=actual, remaining=remaining),
+        dict(
+            stage=stage,
+            attempt=attempt,
+            jobs=jobs,
+            deferred=deferred,
+            spent=spent,
+            elapsed_minutes=actual,
+            remaining=remaining,
+        ),
     )
     outstanding = [
         s for s in waiting if not any(r["id"].split("-", 1)[1] == s.split(" ")[0].split("-", 1)[-1] for r in rows)

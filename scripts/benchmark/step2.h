@@ -2,6 +2,10 @@
 
 #include "../../apps/multi_view_tls_registration/multi_view_tls_registration.h"
 #include "registration.h"
+#include <random>
+
+// The production PoseGraphSLAM solver owns this generator in pose_graph_slam.cpp.
+extern std::mt19937 gen;
 
 #ifdef EIGEN_VECTORIZE_FMA
 #pragma message("HD_EIGEN_FMA=1")
@@ -41,6 +45,8 @@ namespace benchmark
             [&](std::vector<Session>& input)
             {
                 auto& clouds = input.front().point_clouds_container;
+                for (auto& cloud : clouds.point_clouds)
+                    cloud.num_threads = icp.number_of_threads;
                 if (cfg.at("method") == "icp")
                     return icp.optimization_point_to_point_source_to_target(clouds);
                 if (cfg.at("method") == "ndt")
@@ -48,7 +54,10 @@ namespace benchmark
                 if (cfg.at("method") == "plane")
                     return plane.optimize_distance_point_to_plane_source_to_target(clouds);
                 if (cfg.at("method") == "pgslam")
+                {
+                    ::gen.seed(cfg.at("seed").get<unsigned>());
                     return graph.optimize(clouds);
+                }
                 throw std::runtime_error("Unknown benchmark method");
             });
     }

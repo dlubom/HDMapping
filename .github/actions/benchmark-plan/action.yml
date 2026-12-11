@@ -21,13 +21,13 @@ runs:
     - uses: actions/download-artifact@v4
       if: inputs.stage != 'pilot'
       with:
-        pattern: state-*
+        pattern: state-${{ github.run_attempt }}-*
         path: history
     - shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" --jq '[.[].jobs[]]' > billing.json
+        gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" | jq '[.[].jobs[]]' > billing.json
     - id: reducer
       shell: bash
       env:
@@ -35,7 +35,7 @@ runs:
       run: python scripts/benchmark/campaign.py "$STAGE"
     - uses: actions/upload-artifact@v4
       with:
-        name: state-plan-${{ inputs.stage }}
+        name: state-${{ github.run_attempt }}-plan-${{ inputs.stage }}
         path: report/plan.json
         overwrite: true
     - uses: actions/upload-artifact@v4

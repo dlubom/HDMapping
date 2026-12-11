@@ -95,6 +95,8 @@ def registration(binary, root, out, key, method):
         folders = [root]
         cfg = {k: SPEC["step2"][k] for k in ("voxel", "threads")}
         cfg.update(method=method, iterations=SPEC["step2"]["methods"][method])
+        if method == "pgslam":
+            cfg["seed"] = SPEC["step2"]["seed"]
     ids = [names(folder) for folder in folders]
     path = out / (key + ".json")
     config = out / (key + "-cfg.json")

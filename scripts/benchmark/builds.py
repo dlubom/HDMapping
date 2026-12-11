@@ -47,6 +47,8 @@ OS = {"win": "Windows", "linux": "Linux", "mac": "macOS", "deb": "Linux"}
 
 
 def supported(platform, variant, features, cpu):
+    if variant == "parallel" and os.cpu_count() == 2:
+        return False
     req = set()
     parts = variant.split("+")
     if "m4" in parts and "Apple M4" not in cpu:
@@ -206,6 +208,12 @@ def prepare(platform, variant, out, training=False):
     return dict(configure_s=cfg, build_s=build, workers=parallel, eigen=sorted(set(probe)))
 
 
+def check_deb(members, variant):
+    expected = "data.tar.zst" if "compress" in variant else "data.tar.gz"
+    if expected not in members.splitlines():
+        raise ValueError(f"Expected DEB payload {expected}")
+
+
 def package(platform, variant, out, dest):
     folder = ROOT / "build"
     fast = "compress" in variant
@@ -215,7 +223,7 @@ def package(platform, variant, out, dest):
     if platform in ("win", "deb"):
         args = ["cpack", "-C", "Release"]
         if fast and platform == "deb":
-            args += ["-D", "CPACK_DEBIAN_COMPRESSION_TYPE=gzip"]
+            args += ["-D", "CPACK_DEBIAN_COMPRESSION_TYPE=zstd"]
         meta["cpack_s"] = command(args, out / "cpack.log", folder)
     if platform == "win":
         target = dest / "deploy" / "mandeye"
@@ -232,6 +240,8 @@ def package(platform, variant, out, dest):
         meta["package_s"] = meta["deploy_s"] + meta["cpack_s"]
     elif platform == "deb":
         (artifact,) = folder.glob("*.deb")
+        command(["ar", "t", artifact], out / "members.log")
+        check_deb((out / "members.log").read_text(), variant)
         command(["dpkg-deb", "-x", artifact, dest], out / "extract.log")
         binary = next(dest.rglob("hdmapping-" + APPS[0])).parent
         meta["package_s"] = meta["cpack_s"]

@@ -77,3 +77,31 @@ class Builds(unittest.TestCase):
         self.assertFalse(supported("win", "avx2", set(), "AMD EPYC"))
         self.assertFalse(supported("mac", "m4", set(), "Apple M1"))
         self.assertTrue(supported("linux", "avx2", ["avx", "avx2"], "AMD EPYC"))
+
+
+class Package(unittest.TestCase):
+    def test_deb_fast_package_differs_from_default_gzip(self):
+        from unittest.mock import patch
+
+        from builds import package
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch("builds.command", side_effect=RuntimeError("dry run")) as command:
+                with self.assertRaises(RuntimeError):
+                    package("deb", "compress", Path(d), Path(d))
+            self.assertIn("CPACK_DEBIAN_COMPRESSION_TYPE=zstd", command.call_args.args[0])
+
+    def test_skip_parallel_noop(self):
+        from unittest.mock import patch
+
+        from builds import supported
+
+        with patch("builds.os.cpu_count", return_value=2):
+            self.assertFalse(supported("linux", "parallel", [], "AMD"))
+
+    def test_deb_payload_must_confirm_compressor(self):
+        from builds import check_deb
+
+        check_deb("data.tar.zst\ncontrol.tar.gz", "compress")
+        with self.assertRaises(ValueError):
+            check_deb("data.tar.gz\ncontrol.tar.zst", "compress")

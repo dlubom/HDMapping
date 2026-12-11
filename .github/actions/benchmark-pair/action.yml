@@ -40,7 +40,7 @@ runs:
     - uses: actions/download-artifact@v4
       if: inputs.stage != 'pilot' && inputs.stage != 'validate'
       with:
-        name: fixture-${{ inputs.platform }}
+        name: fixture-${{ github.run_attempt }}-${{ inputs.platform }}
         path: seed
     - shell: bash
       run: python scripts/benchmark/worker.py
@@ -50,7 +50,7 @@ runs:
     - uses: actions/upload-artifact@v4
       if: always() && inputs.stage == 'pilot' && hashFiles('seed/checksums.json') != ''
       with:
-        name: fixture-${{ inputs.platform }}
+        name: fixture-${{ github.run_attempt }}-${{ inputs.platform }}
         path: seed/
         compression-level: 0
         retention-days: 7
@@ -76,7 +76,7 @@ runs:
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: state-${{ inputs.id }}
+        name: state-${{ github.run_attempt }}-${{ inputs.id }}
         path: summary/result.json
         if-no-files-found: error
         overwrite: true
