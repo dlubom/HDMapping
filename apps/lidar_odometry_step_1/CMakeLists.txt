@@ -27,6 +27,7 @@ set(SOURCES
   output_folders.h output_folders.cpp
   ${RECORDING_SOURCE_CORE_FILES}
   raw_cloud_loader.h raw_cloud_loader.cpp
+  revisit_slip_correction.h revisit_slip_correction.cpp
   toml_io.h toml_io.cpp
 )
 

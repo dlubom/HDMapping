@@ -708,6 +708,21 @@ std::vector<Point3Di> load_point_cloud(
     return points;
 }
 
+double trajectory_length(const std::vector<WorkerData>& worker_data)
+{
+    double length = 0.0;
+    const WorkerData* previous = nullptr;
+    for (const WorkerData& wd : worker_data)
+    {
+        if (wd.intermediate_trajectory.empty())
+            continue;
+        if (previous)
+            length += (wd.intermediate_trajectory[0].translation() - previous->intermediate_trajectory[0].translation()).norm();
+        previous = &wd;
+    }
+    return length;
+}
+
 std::vector<LidarGap> find_lidar_gaps(const std::vector<Point3Di>& points, double min_gap_s)
 {
     std::vector<LidarGap> gaps;
