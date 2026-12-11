@@ -81,8 +81,12 @@ def verify_cl_flags(build_dir, variant, log):
     mismatches = []
     with log.open("w", encoding="utf-8") as report:
         for tlog in sorted(build_dir.rglob("CL.command.1.tlog")):
+            relative_path = tlog.relative_to(build_dir)
+            # CMake identifies the compiler in its own Debug projects before initializing language flags.
+            if relative_path.parts[0] == "CMakeFiles" and relative_path.parts[2] in ("CompilerIdC", "CompilerIdCXX"):
+                continue
+            relative = relative_path.as_posix()
             entries = [line for line in tlog.read_text(encoding="utf-16").splitlines() if line and not line.startswith("^")]
-            relative = tlog.relative_to(build_dir).as_posix()
             counts[relative] = len(entries)
             report.write(f"[{relative}]\n")
             for command in entries:
