@@ -1,4 +1,4 @@
-name: Windows LIO AVX2 A/B
+name: Windows LIO AVX and AVX2
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: MSVC Release GENERIC vs AVX2 (A-B-B-A)
+    name: MSVC Release GENERIC vs AVX vs AVX2 (A-C-B-B-C-A)
     if: github.repository == 'dlubom/HDMapping' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/windows-lio-avx2-ab'
     runs-on: windows-latest
     timeout-minutes: 180
@@ -31,11 +31,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Confirm runner AVX2 support
-        run: python scripts/windows_lio_avx2_ab.py runner
-
       - name: Record runner CMake version
         run: cmake --version
+
+      - name: Check runner instruction support and probe Eigen FMA
+        run: python scripts/windows_lio_avx2_ab.py runner
 
       - name: Restore the LIO regression archive
         id: dataset
@@ -54,20 +54,29 @@ jobs:
       - name: Build A with MSVC GENERIC
         run: python scripts/windows_lio_avx2_ab.py build A
 
+      - name: Build C with MSVC GENERIC and /arch:AVX
+        run: python scripts/windows_lio_avx2_ab.py build C
+
       - name: Build B with MSVC GENERIC and /arch:AVX2
         run: python scripts/windows_lio_avx2_ab.py build B
 
       - name: Regression 1 (A)
         run: python scripts/windows_lio_avx2_ab.py run 1-A
 
-      - name: Regression 2 (B)
-        run: python scripts/windows_lio_avx2_ab.py run 2-B
+      - name: Regression 2 (C)
+        run: python scripts/windows_lio_avx2_ab.py run 2-C
 
       - name: Regression 3 (B)
         run: python scripts/windows_lio_avx2_ab.py run 3-B
 
-      - name: Regression 4 (A)
-        run: python scripts/windows_lio_avx2_ab.py run 4-A
+      - name: Regression 4 (B)
+        run: python scripts/windows_lio_avx2_ab.py run 4-B
+
+      - name: Regression 5 (C)
+        run: python scripts/windows_lio_avx2_ab.py run 5-C
+
+      - name: Regression 6 (A)
+        run: python scripts/windows_lio_avx2_ab.py run 6-A
 
       - name: Compare all trajectories and timings
         run: python scripts/windows_lio_avx2_ab.py summarize
@@ -76,6 +85,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-lio-avx2-ab
+          name: windows-lio-generic-avx-avx2
           path: ${{ runner.temp }}/lio-avx2/artifacts/
           if-no-files-found: error
