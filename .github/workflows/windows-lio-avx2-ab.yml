@@ -34,12 +34,8 @@ jobs:
       - name: Confirm runner AVX2 support
         run: python scripts/windows_lio_avx2_ab.py runner
 
-      - name: Install CMake 4.0 as in Windows release CI
-        run: |
-          choco install cmake --version=4.0.0 -y
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          refreshenv
-          cmake --version
+      - name: Record runner CMake version
+        run: cmake --version
 
       - name: Restore the LIO regression archive
         id: dataset
