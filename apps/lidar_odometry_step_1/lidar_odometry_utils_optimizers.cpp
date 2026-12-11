@@ -3,6 +3,7 @@
 #include "lidar_odometry_utils.h"
 #include "points_global_spill.h"
 #include "run_report.h"
+#include "skipped_window_rotation.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 #include <tbb/combinable.h>
@@ -1758,6 +1759,8 @@ bool process_worker_step_1(
     {
         std::vector<Eigen::Affine3d> new_trajectory;
         Eigen::Affine3d current_node = prev_worker_data.intermediate_trajectory[prev_worker_data.intermediate_trajectory.size() - 1];
+        if (params.carry_imu_rotation_over_skipped_windows)
+            current_node = node_after_skipped_windows(current_node, worker_data.imu_rotation_over_skipped_windows);
         new_trajectory.push_back(current_node);
 
         worker_data.intermediate_trajectory_prediction.push_back(current_node);

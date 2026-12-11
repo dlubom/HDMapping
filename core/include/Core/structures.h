@@ -401,6 +401,9 @@ struct WorkerData
     std::vector<RawIMUData> raw_imu_data;
     //! z axis of the IMU's (AHRS) world frame seen from each node, unit length; empty when not available
     std::vector<Eigen::Vector3d> imu_gravity_axis;
+    //! rotation the IMU measured between the previous window's last node and this window's first node when windows
+    //! between them were skipped; identity otherwise
+    Eigen::Matrix3d imu_rotation_over_skipped_windows = Eigen::Matrix3d::Identity();
     Eigen::Vector3d imu_prediction_vector = Eigen::Vector3d::Zero();
     bool show = false;
     //! All poses are one fixed pose: the IMU was at rest. Odometry and consistency leave it unchanged.

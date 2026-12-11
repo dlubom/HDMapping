@@ -3,6 +3,7 @@
 #include "hdmapping_profiler.hpp"
 #include "laz_csv_source.h"
 #include "raw_cloud_loader.h"
+#include "skipped_window_rotation.h"
 #include "tbb/tbb.h"
 #include <mutex>
 
@@ -667,6 +668,8 @@ bool compute_step_1(
         fs::create_directories(wdp_cache); // with a cache location that does not exist yet
     }
 
+    SkippedWindowRotation skipped_window_rotation;
+
     for (size_t i = 0; i < n_iter; i++)
     {
         if (i % 50 == 0)
@@ -791,11 +794,16 @@ bool compute_step_1(
         points.erase(it, points.end());
 
         if (points.size() <= 1000)
+        {
             worker_data.pop_back();
+            skipped_window_rotation.skip();
+        }
         else
         {
             if (nodes[i].segment >= 0)
                 params.stationary_segments[nodes[i].segment].worker_indices.push_back(static_cast<int>(worker_data.size()) - 1);
+
+            wd.imu_rotation_over_skipped_windows = skipped_window_rotation.keep(poses[start_idx], poses[end_idx - 1]);
 
             std::vector<Point3Di> intermediate_points;
 
