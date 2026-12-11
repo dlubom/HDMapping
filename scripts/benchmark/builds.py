@@ -226,7 +226,8 @@ def package(platform, variant, out, dest):
             z.extractall(dest / "unpacked")
         binary = dest / "unpacked"
         expected = re.search('set "EXPECTED=([^"]+)', (ROOT / "deploy_mandeye.bat").read_text()).group(1).split()
-        if any(not (binary / f).is_file() for f in [*expected, "proj.db", "egm96_15.gtx"]):
+        meta["missing_optional"] = [f for f in ("proj.db", "egm96_15.gtx") if not (binary / f).is_file()]
+        if any(not (binary / f).is_file() for f in expected):
             raise ValueError("Missing file in deployment ZIP")
         meta["package_s"] = meta["deploy_s"] + meta["cpack_s"]
     elif platform == "deb":

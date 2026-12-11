@@ -171,6 +171,7 @@ def run_chain(binary, inputs, seed, out, work, record, golden, make_seed=False):
             copy_session(work / k, seed / k)
         write(out / "run.json", record)
     if make_seed:
+        shutil.copyfile(HERE / "calibration.mjp", seed / "calibration.mjp")
         write(seed / "checksums.json", frozen_hashes(seed))
     stages["graph"] = registration(binary, work, out, "graph", "graph")
     record["tls"] = tls_scores(raw, work, read(out / "graph.json"))
@@ -192,13 +193,14 @@ def run_chain(binary, inputs, seed, out, work, record, golden, make_seed=False):
     write(out / "run.json", record)
 
 
-def validate_extra(binary, inputs, out, work, record):
-    for name in SPEC["holdouts"]:
-        root = unpack(inputs, name)
-        with tempfile.TemporaryDirectory(dir=work) as sub:
-            raw = Path(sub) / "raw"
-            shutil.copytree(root / "trial-1/hdmapping-raw", raw)
-            record["stages"][name], _ = odometry(binary, raw, out, name)
-            write(out / "run.json", record)
-        shutil.rmtree(root)
-        (inputs / (name + ".7z")).unlink()
+def validate_extra(binary, inputs, out, work, record, name):
+    if name not in SPEC["holdouts"]:
+        raise ValueError("Invalid holdout")
+    root = unpack(inputs, name)
+    with tempfile.TemporaryDirectory(dir=work) as sub:
+        raw = Path(sub) / "raw"
+        shutil.copytree(root / "trial-1/hdmapping-raw", raw)
+        record["stages"][name], _ = odometry(binary, raw, out, name)
+        write(out / "run.json", record)
+    shutil.rmtree(root)
+    (inputs / (name + ".7z")).unlink()

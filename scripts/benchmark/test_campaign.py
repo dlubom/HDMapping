@@ -1,0 +1,193 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from analysis_report import choose, eligible, gains, render
+from campaign import allocate, experiments, rounds
+
+
+class Campaign(unittest.TestCase):
+    def test_equal_or_tiny_gain_not_a_winner(self):
+        for v in ([0.02] * 4, [0.15, 0.2, -0.01], [0.1, 0.12]):
+            self.assertFalse(eligible(gains(v)))
+        self.assertTrue(eligible(gains([0.06, 0.08, 0.07])))
+        self.assertAlmostEqual(gains([0.06, 0.08, 0.07])["median"], 0.07)
+
+    def test_golden_change_or_missing_validation_disqualifies(self):
+        def row(idx):
+            return dict(
+                id=str(idx),
+                platform="win",
+                cpu="EPYC",
+                ref="base",
+                variant="avx2",
+                stage="confirm",
+                quality="identical",
+                gain={"pipeline_s": 0.15},
+            )
+
+        rows = [row(i) for i in range(3)]
+        self.assertFalse(choose(rows))
+        rows.extend(
+            dict(row(4 + i), stage="validate", dataset=k)
+            for i, k in enumerate(["underground-garage", "long-corridor", "outdoor-urk"])
+        )
+        self.assertTrue(choose(rows))
+        rows[0]["quality"] = "changed"
+        self.assertFalse(choose(rows))
+
+    def test_budget_and_split(self):
+        jobs = list(experiments())
+        self.assertEqual({j["group"] for j in jobs}, {f"E{i:02}" for i in range(1, 16)})
+        self.assertEqual(rounds(80), ["AB", "BA"])
+        self.assertEqual(rounds(50), ["ABBA"])
+        picked, waiting = allocate([dict(id="x", minutes=110), dict(id="y", minutes=90)], 150)
+        self.assertEqual([x["id"] for x in picked], ["x"])
+        self.assertEqual([x["id"] for x in waiting], ["y"])
+
+    def test_report_handles_partial_batch(self):
+        with tempfile.TemporaryDirectory() as d:
+            render([], ["stopped"], Path(d))
+            self.assertTrue((Path(d) / "report.html").stat().st_size > 500)
+
+
+class Safety(unittest.TestCase):
+    def test_missing_one_holdout_is_inconclusive(self):
+        def row(n):
+            return dict(
+                id=str(n),
+                platform="mac",
+                cpu="M1",
+                group="F",
+                ref="base",
+                variant="thin",
+                stage="confirm",
+                quality="identical",
+                gain={"pipeline_s": 0.1},
+            )
+
+        r = [row(i) for i in range(3)]
+        r.extend(
+            [
+                dict(row(i + 3), stage="validate", dataset=k)
+                for i, k in enumerate(["underground-garage", "long-corridor"])
+            ]
+        )
+        self.assertFalse(choose(r))
+
+    def test_regression_even_if_baseline_matches(self):
+        from analysis_report import within
+
+        self.assertFalse(within({"trial-2": {"status": "changed"}}, {}))
+        self.assertFalse(
+            within(
+                {"graph": {"exact": False, "max_mm": 0.02, "max_deg": 0}},
+                {"graph": {"exact": False, "max_mm": 0.01, "max_deg": 0.01}},
+            )
+        )
+
+    def test_check_pgo_requires_all_three_apps(self):
+        from training import check_profile
+
+        with self.assertRaises(ValueError):
+            check_profile(["lidar_odometry_step_1/abc.gcda"])
+
+
+class Reducer(unittest.TestCase):
+    def test_budget_accounts_for_stopped_jobs_and_uploads(self):
+        from campaign import billed
+
+        jobs = [
+            dict(
+                id=1,
+                name="pilot",
+                started_at="2026-01-02T00:00:00Z",
+                completed_at="2026-01-02T00:01:03Z",
+                steps=[
+                    dict(
+                        name="Run actions/upload-artifact@v4",
+                        started_at="2026-01-02T00:01:00Z",
+                        completed_at="2026-01-02T00:01:03Z",
+                    )
+                ],
+            )
+        ]
+        cost, uploads = billed(jobs)
+        self.assertEqual(cost, 2)
+        self.assertEqual(uploads["pilot"], 3)
+
+    def test_invalid_partial_run_is_not_graded(self):
+        from analysis_report import evaluate
+
+        with tempfile.TemporaryDirectory() as d:
+            packet = evaluate([Path(d)], [{"stages": {}, "failure": "test"}], {}, False)
+        self.assertEqual(packet["quality"], "error")
+
+
+class Integrity(unittest.TestCase):
+    def test_unbalanced_or_missing_pair_cannot_win(self):
+        def row(i):
+            return dict(
+                id=str(i),
+                platform="deb",
+                cpu="AMD",
+                stage="confirm",
+                ref="base",
+                variant="generic",
+                quality="identical",
+                order="AB",
+                gain={"pipeline_s": 0.1},
+            )
+
+        rows = [row(i) for i in range(3)]
+        rows.extend(
+            dict(row(4 + i), stage="validate", dataset=k)
+            for i, k in enumerate(["underground-garage", "long-corridor", "outdoor-urk"])
+        )
+        self.assertFalse(choose(rows))
+        rows.extend(dict(row(i + 8), order="BA") for i in range(3))
+        self.assertTrue(choose(rows))
+        rows.append(dict(row(15), quality="missing", gain={}))
+        self.assertFalse(choose(rows))
+
+    def test_regression_in_one_leg_excludes_combination(self):
+        from campaign import next_wave
+
+        def row(v, q):
+            return dict(platform="linux", stage="survey", ref="base", variant=v, quality=q, gain={"pipeline_s": 0.1})
+
+        cases = [row("O3", "identical"), row("contract", "identical"), row("contract", "regression")]
+        self.assertFalse(any(job["group"] == "C01" for job in next_wave("refine", cases)))
+
+    def test_step3_changed_output_is_auditable(self):
+        from analysis_report import evaluate
+        from measurements import write
+
+        with tempfile.TemporaryDirectory() as d:
+            paths = [Path(d) / "r1", Path(d) / "r2"]
+
+            def pose(x):
+                return [[dict(id="scan.laz", matrix=[1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0])]]
+
+            for i, path in enumerate(paths):
+                write(path / "isolated-graph.json", dict(before=pose(0), after=pose(i * 0.0005)))
+            runs = [dict(ok=True, stages={"isolated-graph": {"wall_s": 1}})] * 2
+            result = evaluate(paths, runs, {"isolated-graph": {"exact": True}}, False)
+            self.assertEqual(result["quality"], "changed")
+            self.assertEqual(result["pairs"][0]["delta"]["isolated-graph"]["max_mm"], 0.5)
+
+
+class Replay(unittest.TestCase):
+    def test_tampering_is_detected_before_replay(self):
+        from measurements import sha, write
+        from replay import verify
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write(root / "blind.json", {"quality": "changed"})
+            write(root / "key.json", {"sha256": sha(root / "blind.json")})
+            write(root / "digests.json", {"blind.json": sha(root / "blind.json")})
+            verify(root)
+            write(root / "blind.json", {"quality": "identical"})
+            with self.assertRaises(ValueError):
+                verify(root)
