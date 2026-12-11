@@ -362,6 +362,8 @@ void RunReport::begin(Stage stage)
     active_ = true;
     status_ = "running";
     stage_ = stage;
+    if (stage == Stage::Odometry)
+        trajectoryPropagation_ = nullptr;
     auto& data = stages_[static_cast<size_t>(stage)];
     ++data.calls;
     for (auto& [name, metric] : memory_)
@@ -581,6 +583,12 @@ void RunReport::sampleLoop()
     }
 }
 
+void RunReport::trajectoryPropagation(double wallSeconds, std::uint64_t nodeUpdates)
+{
+    std::lock_guard lock(mutex_);
+    trajectoryPropagation_ = { { "wall_seconds", wallSeconds }, { "node_updates", nodeUpdates } };
+}
+
 double RunReport::stageSeconds(Stage stage, bool excludePauses) const
 {
     std::lock_guard lock(mutex_);
@@ -633,6 +641,8 @@ nlohmann::json RunReport::jsonLocked() const
         for (const auto& [path, metric] : data.disk)
             stage["available_disk_space"][path] = metric.json();
     }
+    if (!trajectoryPropagation_.is_null())
+        stages[stageName(Stage::Odometry)]["trajectory_propagation"] = trajectoryPropagation_;
     for (const auto& [name, metric] : memory_)
         resources[name] = metric.json();
     nlohmann::json volumes = nlohmann::json::array();
