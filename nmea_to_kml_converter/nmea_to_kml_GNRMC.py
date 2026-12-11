@@ -1,12 +1,14 @@
 import os
 
+
 def nmea_to_decimal(coord_str, direction):
     if not coord_str:
         return None
-    degrees = int(coord_str[:2 if direction in "NS" else 3])
-    minutes = float(coord_str[2 if direction in "NS" else 3:])
+    degrees = int(coord_str[: 2 if direction in "NS" else 3])
+    minutes = float(coord_str[2 if direction in "NS" else 3 :])
     decimal = degrees + minutes / 60
     return decimal if direction in "NE" else -decimal
+
 
 input_folder = input("Enter the path to the input folder with nmea: ")
 
@@ -15,7 +17,7 @@ output_kml_path = os.path.join(input_folder, "output_all_gnmrc.kml")
 placemarks = []
 
 for filename in os.listdir(input_folder):
-    if filename.lower().endswith((".nmea")):
+    if filename.lower().endswith(".nmea"):
         input_path = os.path.join(input_folder, filename)
         gnrmc_points = []
 

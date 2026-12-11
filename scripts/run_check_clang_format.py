@@ -38,20 +38,13 @@ def get_files(input_paths: list[str], extensions: list[str]):
 
 
 def run(cmd):
-    return subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
 def main():
     formatted_files = set(get_files(FILE_LOCATIONS, FILE_EXTENSIONS))
 
-    formatted_files = {
-        os.path.relpath(path, PROJECT_DIRECTORY) for path in formatted_files
-    }
+    formatted_files = {os.path.relpath(path, PROJECT_DIRECTORY) for path in formatted_files}
 
     clang_format_script = os.path.join(
         SCRIPT_DIR,

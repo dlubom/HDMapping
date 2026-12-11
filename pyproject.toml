@@ -1,0 +1,32 @@
+[project]
+name = "hdmapping-dev"
+version = "0"
+requires-python = ">=3.11"
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "laspy[lazrs]",
+    "matplotlib",
+    "mcap",
+    "numpy",
+    "pandas",
+    "pytest",
+    "rosbags",
+    "ruff==0.17.6",
+    "ty==1.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+pythonpath = ["."]
+
+[tool.ruff]
+include = ["*.py", "*.pyi", "*.ipynb", "pyproject.toml"]
+extend-exclude = ["3rdparty", "3rdpartyBinary", "agents", "build", "build-*"]
+line-length = 120
+
+[tool.ty.src]
+exclude = ["3rdparty", "3rdpartyBinary", "agents", "build", "build-*"]
