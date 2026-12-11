@@ -1,0 +1,269 @@
+name: HDMapping performance study
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: benchmark-35
+  cancel-in-progress: false
+
+env:
+  BENCH_SHA: ${{ github.event.pull_request.head.sha }}
+  PYTHONUNBUFFERED: "1"
+  OPENBLAS_NUM_THREADS: "1"
+
+jobs:
+  plan-pilot:
+    name: Plan pilot
+    if: >-
+      github.repository == 'dlubom/HDMapping' &&
+      github.event.pull_request.number == 35 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.label.name == 'benchmark-35'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: pilot
+
+  pilot:
+    needs: plan-pilot
+    if: ${{ !cancelled() && needs.plan-pilot.result == 'success' }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan-pilot.outputs.jobs) }}
+    name: ${{ matrix.item.id }}
+    runs-on: ${{ matrix.item.runner }}
+    timeout-minutes: ${{ matrix.item.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.item.id != 'idle'
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/benchmark-pair
+        if: matrix.item.id != 'idle'
+        env:
+          ITEM: ${{ toJSON(matrix.item) }}
+        with:
+          id: ${{ matrix.item.id }}
+          platform: ${{ matrix.item.platform }}
+          stage: pilot
+
+  plan-survey:
+    name: Plan survey
+    needs: [plan-pilot, pilot]
+    if: ${{ !cancelled() && needs.plan-pilot.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: survey
+
+  survey:
+    needs: plan-survey
+    if: ${{ !cancelled() && needs.plan-survey.result == 'success' }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan-survey.outputs.jobs) }}
+    name: ${{ matrix.item.id }}
+    runs-on: ${{ matrix.item.runner }}
+    timeout-minutes: ${{ matrix.item.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.item.id != 'idle'
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/benchmark-pair
+        if: matrix.item.id != 'idle'
+        env:
+          ITEM: ${{ toJSON(matrix.item) }}
+        with:
+          id: ${{ matrix.item.id }}
+          platform: ${{ matrix.item.platform }}
+          stage: ${{ matrix.item.stage }}
+
+  plan-refine:
+    name: Plan refine
+    needs: [plan-survey, survey]
+    if: ${{ !cancelled() && needs.plan-survey.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: refine
+
+  refine:
+    needs: plan-refine
+    if: ${{ !cancelled() && needs.plan-refine.result == 'success' }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan-refine.outputs.jobs) }}
+    name: ${{ matrix.item.id }}
+    runs-on: ${{ matrix.item.runner }}
+    timeout-minutes: ${{ matrix.item.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.item.id != 'idle'
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/benchmark-pair
+        if: matrix.item.id != 'idle'
+        env:
+          ITEM: ${{ toJSON(matrix.item) }}
+        with:
+          id: ${{ matrix.item.id }}
+          platform: ${{ matrix.item.platform }}
+          stage: refine
+
+  plan-confirm:
+    name: Plan confirm
+    needs: [plan-refine, refine]
+    if: ${{ !cancelled() && needs.plan-refine.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: confirm
+
+  confirm:
+    needs: plan-confirm
+    if: ${{ !cancelled() && needs.plan-confirm.result == 'success' }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan-confirm.outputs.jobs) }}
+    name: ${{ matrix.item.id }}
+    runs-on: ${{ matrix.item.runner }}
+    timeout-minutes: ${{ matrix.item.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.item.id != 'idle'
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/benchmark-pair
+        if: matrix.item.id != 'idle'
+        env:
+          ITEM: ${{ toJSON(matrix.item) }}
+        with:
+          id: ${{ matrix.item.id }}
+          platform: ${{ matrix.item.platform }}
+          stage: confirm
+
+  plan-validate:
+    name: Plan validate
+    needs: [plan-confirm, confirm]
+    if: ${{ !cancelled() && needs.plan-confirm.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: validate
+
+  validate:
+    needs: plan-validate
+    if: ${{ !cancelled() && needs.plan-validate.result == 'success' }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan-validate.outputs.jobs) }}
+    name: ${{ matrix.item.id }}
+    runs-on: ${{ matrix.item.runner }}
+    timeout-minutes: ${{ matrix.item.minutes }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.item.id != 'idle'
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/benchmark-pair
+        if: matrix.item.id != 'idle'
+        env:
+          ITEM: ${{ toJSON(matrix.item) }}
+        with:
+          id: ${{ matrix.item.id }}
+          platform: ${{ matrix.item.platform }}
+          stage: validate
+
+  plan-finish:
+    name: Final report
+    needs: [plan-validate, validate]
+    if: ${{ !cancelled() && needs.plan-validate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - id: plan
+        uses: ./.github/actions/benchmark-plan
+        with:
+          stage: finish

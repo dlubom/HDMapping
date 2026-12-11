@@ -1,0 +1,87 @@
+name: Run paired HDMapping builds
+description: Build and evaluate all variants of a comparison on the same host.
+inputs:
+  id:
+    description: 'Comparison ID'
+    required: true
+  platform:
+    description: 'Release recipe'
+    required: true
+  stage:
+    description: 'Wave'
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: python -m pip install -q -r scripts/benchmark/requirements.txt
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        choco install cmake --version=4.0.0 -y
+        cmake --version
+    - if: runner.os == 'Windows' && contains(inputs.id, 'ninja')
+      uses: ilammy/msvc-dev-cmd@v1
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update --allow-releaseinfo-change
+        sudo apt-get install -y --no-install-recommends libeigen3-dev libglew-dev freeglut3-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libtbb-dev libegl1-mesa-dev libglu1-mesa-dev liblaszip-dev libopencv-dev libproj-dev libbz2-dev ninja-build lld mold
+        python -m pip install -q cmake==4.0.0
+        cmake --version
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: brew install cmake opencv tbb create-dmg ninja
+    - uses: actions/cache/restore@v4
+      if: inputs.stage != 'validate'
+      with:
+        path: ${{ runner.temp }}/lio-dataset/calibration-room.7z
+        key: humanoid-lio-calibration-room-f965681f362701e48b4631e95e54bd10
+    - uses: actions/download-artifact@v4
+      if: inputs.stage != 'pilot' && inputs.stage != 'validate'
+      with:
+        name: fixture-${{ github.run_attempt }}-${{ inputs.platform }}
+        path: seed
+    - shell: bash
+      run: python scripts/benchmark/worker.py
+    - shell: bash
+      if: always()
+      run: echo "UPLOAD_START=$(date +%s)" >> "$GITHUB_ENV"
+    - uses: actions/upload-artifact@v4
+      if: always() && inputs.stage == 'pilot' && hashFiles('seed/checksums.json') != ''
+      with:
+        name: fixture-${{ github.run_attempt }}-${{ inputs.platform }}
+        path: seed/
+        compression-level: 0
+        retention-days: 7
+        overwrite: true
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: evidence-${{ inputs.id }}-${{ github.run_attempt }}
+        path: evidence/
+        retention-days: 90
+        if-no-files-found: warn
+    - shell: bash
+      if: always() && hashFiles('summary/result.json') != ''
+      run: |
+        python - <<'PY'
+        import json, os, time
+        from pathlib import Path
+        path = Path('summary/result.json')
+        result = json.loads(path.read_text())
+        result['upload_s'] = round(time.time() - float(os.environ['UPLOAD_START']), 2)
+        path.write_text(json.dumps(result))
+        PY
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: state-${{ github.run_attempt }}-${{ inputs.id }}
+        path: summary/result.json
+        if-no-files-found: error
+        overwrite: true

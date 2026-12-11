@@ -7966,11 +7966,31 @@ int exportSessionToDirectory(const fs::path& input_file, const fs::path& output_
     return 0;
 }
 
+#ifdef HD_BENCHMARK
+#include "../../scripts/benchmark/step2.h"
+#endif
+
 int main(int argc, char* argv[])
 {
     bool export_requested = false;
     try
     {
+#ifdef HD_BENCHMARK
+        if (argc >= 2 && std::string(argv[1]) == "--benchmark")
+        {
+            if (argc != 3)
+                return 1;
+            try
+            {
+                const auto cfg = nlohmann::json::parse(std::ifstream(argv[2]));
+                return benchmark::registerSession(cfg);
+            } catch (const std::exception& e)
+            {
+                std::cerr << e.what() << std::endl;
+                return 1;
+            }
+        }
+#endif
         if (checkClHelp(argc, argv))
         {
             std::cout << winTitle << "\n\n"
