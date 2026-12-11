@@ -1,0 +1,46 @@
+name: Retry unavailable macOS runner
+
+on:
+  workflow_run:
+    workflows: [Build on macOS]
+    types: [completed]
+  # Exercise changes to the retry policy before they reach the default branch.
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+    paths:
+      - .github/workflows/retry-macos.yml
+      - .github/scripts/retry-macos.cjs
+      - .github/scripts/source-pull.cjs
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  retry:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id &&
+       (github.event.action != 'edited' || github.event.changes.base.ref.from != null) &&
+       github.actor != 'dependabot[bot]') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/macos.yml' &&
+       github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: retry-macos-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # For workflow_run GitHub sets github.sha to a commit on the default branch.
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const retry = require('./.github/scripts/retry-macos.cjs');
+            await retry({ github, context, core });
