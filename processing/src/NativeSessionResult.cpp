@@ -172,14 +172,12 @@ namespace HDMapping::Processing
         }
         for (const auto& point : session.control_points.cps)
         {
-            if (!valid_scan(point.index_to_pose))
+            if (!is_unlinked(point) && !is_linked(point, session.point_clouds_container))
                 throw std::runtime_error("Native control point refers to a missing scan");
         }
         for (const auto& point : session.ground_control_points.gpcs)
         {
-            if (!valid_scan(point.index_to_node_inner) || point.index_to_node_outer < 0 ||
-                static_cast<std::size_t>(point.index_to_node_outer) >=
-                    scans.at(static_cast<std::size_t>(point.index_to_node_inner)).local_trajectory.size())
+            if (!is_unlinked(point) && !is_linked(point, session.point_clouds_container))
             {
                 throw std::runtime_error("Native ground control point refers to a missing trajectory node");
             }

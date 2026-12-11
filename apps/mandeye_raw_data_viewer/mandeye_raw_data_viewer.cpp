@@ -16,17 +16,27 @@
 
 #include <Core/export_laz.h>
 #include <Core/hash_utils.h>
+#include <Core/imu_rest_detection.h>
 #include <Core/pfd_wrapper.hpp>
 #include <Core/raylib_utils.hpp>
 #include <Core/transformations.h>
+
+#include <RaylibWidgets/PlatformKeys.h>
+#include <RaylibWidgets/Timeline.h>
 
 #include <Eigen/Eigen>
 
 #include "../lidar_odometry_step_1/lidar_odometry.h"
 #include "../lidar_odometry_step_1/lidar_odometry_utils.h"
+#include "recording_source_factory.h"
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <string_view>
 
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
 
@@ -86,17 +96,30 @@ struct ImuData
 ImuData imu_data_plot;
 
 std::vector<std::string> laz_files;
+//! Time span of every LAZ and IMU file load_data read, drawn as lanes under the playback timeline.
+InputFileSpans file_spans;
+//! [start, end] LiDAR-clock times [s] of the stretches VQF detected the IMU at rest.
+std::vector<std::pair<double, double>> motionless_segments;
+bool show_file_lanes = true;
 std::vector<std::string> photos_files;
 std::map<uint64_t, std::string> photo_files_ts;
 
 double filter_threshold_xy_inner = 0.0; // no filtering for raw viewing
 double filter_threshold_xy_outer = 300.0; // no filtering for raw viewing
+bool skip_first_file = true; // as step 1: the first LAZ file's points are dropped
 bool fusionConventionNwu = true;
 bool fusionConventionEnu = false;
 bool fusionConventionNed = false;
 int number_of_points_threshold = 20000;
 bool is_init = false;
 int index_rendered_points_local = -1;
+
+// Playback bar (bottom of the window). The playhead is a time in seconds since the
+// first chunk's start; index_rendered_points_local follows it while playing/scrubbing.
+double playhead_sec = 0.0;
+bool playback_playing = false;
+float playback_speed = 1.0f;
+int playhead_index = -1; //!< chunk the playhead last matched; another index means it was picked elsewhere
 // std::vector<std::vector<Point3Di>> all_points_local;
 // std::vector<std::vector<Point3Di>> all_points_local;
 // std::vector<std::vector<int>> all_lidar_ids;
@@ -887,7 +910,7 @@ std::vector<std::pair<Eigen::Vector3d, Eigen::Matrix3d>> get_mean_cov()
 
 // Re-chunks the already-loaded points (g_points_per_file / g_timestamps_cache / g_poses_cache)
 // into all_data using the current number_of_points_threshold. Smaller thresholds mean each
-// Index step in the toolbar covers less time, giving finer time navigation.
+// Index step in the playback bar covers less time, giving finer time navigation.
 void rebuildAllData(bool preserve_position)
 {
     double preserved_time = 0.0;
@@ -1006,24 +1029,73 @@ void rebuildAllData(bool preserve_position)
         is_init = false;
         index_rendered_points_local = -1;
     }
+
+    // re-anchor the playhead on the (re)selected chunk; a new dataset starts paused
+    playhead_index = -1;
+    if (!preserve_position)
+        playback_playing = false;
 }
 
-void loadFiles(std::vector<std::string> input_file_names)
+//! Loads the files of a Mandeye data folder, or the prepared recording when source is set (input_file_names is then
+//! empty).
+std::string load_warning; //!< why the loaded recording shows nothing; shown until dismissed
+
+//! @return Why the loaded recording shows nothing, or empty when it shows something.
+//! @note The viewer places points along the IMU trajectory, so it needs IMU samples spanning the points' time.
+std::string empty_view_warning(const Imu& imu_data)
+{
+    if (!all_data.empty())
+        return {};
+    size_t points = 0;
+    double first = std::numeric_limits<double>::max();
+    double last = std::numeric_limits<double>::lowest();
+    for (const auto& file : g_points_per_file)
+    {
+        if (file.empty())
+            continue;
+        points += file.size();
+        first = std::min(first, file.front().timestamp);
+        last = std::max(last, file.back().timestamp);
+    }
+    std::ostringstream out;
+    if (points == 0)
+        out << "The recording has no points.";
+    else if (imu_data.empty())
+        out << "The recording has no IMU samples, so its " << points << " points cannot be shown:\n"
+            << "the viewer places them along the IMU trajectory.";
+    else
+    {
+        const double imu_first = std::get<0>(imu_data.front()).first;
+        const double imu_last = std::get<0>(imu_data.back()).first;
+        if (last >= imu_first && first <= imu_last)
+            return {};
+        out << std::fixed << std::setprecision(3) << "No point falls within the IMU time span, so nothing can be shown\n"
+            << "(are the LiDAR and the IMU on different clocks?).\n"
+            << "IMU:    " << imu_first << " .. " << imu_last << " s\n"
+            << "points: " << first << " .. " << last << " s";
+    }
+    return out.str();
+}
+
+void loadFiles(std::vector<std::string> input_file_names, const std::shared_ptr<RecordingSource>& source = nullptr)
 {
     LidarOdometryParams params; // dummy for load_data function
     params.save_calibration_validation = false;
     params.lazy_load_raw_clouds = false; // the viewer shows every cloud
     params.filter_threshold_xy_inner = filter_threshold_xy_inner;
     params.filter_threshold_xy_outer = filter_threshold_xy_outer;
+    params.skip_first_file = skip_first_file;
 
     std::vector<std::vector<Point3Di>> pointsPerFile;
     Imu imu_data;
 
     // no files selected, quit loading
-    if (input_file_names.empty())
+    if (input_file_names.empty() && !source)
         return;
 
-    if (load_data(input_file_names, params, pointsPerFile, imu_data, false))
+    const bool loaded = source ? load_data(source, params, pointsPerFile, imu_data, file_spans)
+                               : load_data(input_file_names, params, pointsPerFile, imu_data, false, file_spans);
+    if (loaded)
     {
         // clear possible previous data
 
@@ -1067,7 +1139,7 @@ void loadFiles(std::vector<std::string> input_file_names)
             std::string ext = fs::path(fileName).extension().string();
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-            if (ext == ".laz" || ext == ".las")
+            if ((ext == ".laz" || ext == ".las") && !source)
                 laz_files.push_back(fileName);
             else if (ext == ".jpg" || ext == ".jpeg")
             {
@@ -1095,6 +1167,11 @@ void loadFiles(std::vector<std::string> input_file_names)
             }
         }
 
+        // a recording's chunks have no files of their own: name them as load_data did
+        if (source)
+            for (const auto& span : file_spans.laz)
+                laz_files.push_back(span.file);
+
         // rest of RAW data viewer processing
 
         // VQF initialization
@@ -1116,33 +1193,31 @@ void loadFiles(std::vector<std::string> input_file_names)
             }
         }
 
-        VQFParams vqf_params;
-        vqf_params.tauAcc = vqf_tauAcc > 0.0 ? vqf_tauAcc : 3.0;
+        ImuRestDetector::Params rest_params;
+        rest_params.tau_acc = vqf_tauAcc > 0.0 ? vqf_tauAcc : 3.0;
+        rest_params.averaging_period = SAMPLE_PERIOD;
         // produce warning
         if (std::fabs(avg_dt - SAMPLE_PERIOD) > 0.01)
         {
             spdlog::warn("The dt found is strange : {}", avg_dt);
         }
         spdlog::info("avg_dt: {}", avg_dt);
-        VQF vqf(vqf_params, avg_dt);
+        // VQF orientation and the motionless segments: runs of samples VQF flags as rest
+        ImuRestDetector rest_detector(rest_params, avg_dt);
+        if (rest_detector.window() > 1)
+            spdlog::info("VQF input averaged over {} samples", rest_detector.window());
 
         std::map<double, std::pair<Eigen::Matrix4d, double>> trajectory;
 
         int counter = 1;
 
-        for (const auto& [timestamp_pair, gyr, acc] : imu_data)
+        for (size_t i = 0; i < imu_data.size(); i++)
         {
-            const double g = 9.81;
-            vqf_real_t gyr_vqf[3] = { static_cast<double>(gyr.x()), static_cast<double>(gyr.y()), static_cast<double>(gyr.z()) };
-            vqf_real_t acc_vqf[3] = { static_cast<double>(acc.x()) * g,
-                                      static_cast<double>(acc.y()) * g,
-                                      static_cast<double>(acc.z()) * g };
+            const auto& [timestamp_pair, gyr, acc] = imu_data[i];
 
-            vqf.update(gyr_vqf, acc_vqf);
+            rest_detector.update(timestamp_pair.first, gyr.cast<double>(), acc.cast<double>());
 
-            vqf_real_t quat[4];
-            vqf.getQuat6D(quat);
-            Eigen::Quaterniond d(quat[0], quat[1], quat[2], quat[3]);
+            const Eigen::Quaterniond d = rest_detector.orientation();
             Eigen::Affine3d t{ Eigen::Matrix4d::Identity() };
             t.rotate(d);
 
@@ -1167,6 +1242,9 @@ void loadFiles(std::vector<std::string> input_file_names)
             imu_data_plot.pitch.push_back(euler.y());
             imu_data_plot.roll.push_back(euler.x());
         }
+
+        motionless_segments = rest_detector.finish();
+        spdlog::info("{} motionless segment(s) detected", motionless_segments.size());
 
         // timeline x-axis is shown relative to the first IMU sample so it starts at 0 [s];
         // datasetStart keeps the absolute value for reference / annotations
@@ -1193,6 +1271,10 @@ void loadFiles(std::vector<std::string> input_file_names)
         g_poses_cache = std::move(poses);
 
         rebuildAllData(false);
+
+        load_warning = empty_view_warning(imu_data);
+        if (!load_warning.empty())
+            spdlog::warn("{}", load_warning);
     }
 }
 
@@ -1212,40 +1294,98 @@ void collectFolderFiles(const std::string& input_folder_name, std::vector<std::s
     }
 }
 
-void openFolder()
+std::unique_ptr<RecordingSourceConfigUi> source_config_ui; //!< the open options window of a recording kind, if any
+std::vector<std::string> source_config_files; //!< the picked files and folder contents, for photos, once the window opens
+std::string source_open_error;
+
+//! Opens paths (files and folders) through the recording kind that reads them, in its options window when it has one.
+//! Photos among the paths, or in the folders and their CAMERA_0, are shown with the recording.
+void openRecording(const std::vector<std::string>& paths)
 {
-    std::string input_folder_name;
-    std::vector<std::string> input_file_names;
-    input_folder_name = mandeye::fd::SelectFolder("Select Mandeye data folder");
+    if (paths.empty())
+        return;
+    const std::vector<fs::path> recording_paths(paths.begin(), paths.end());
+    const auto kind = RecordingSourceFactory::find(recording_paths);
+    if (!kind)
+    {
+        spdlog::error("No recording kind reads '{}'", paths.front());
+        return;
+    }
+    spdlog::info("Opening '{}' as {}", paths.front(), kind->name());
 
-    spdlog::info("Selected folder: '{}'", input_folder_name);
-
-    collectFolderFiles(input_folder_name, input_file_names);
-
-    loadFiles(input_file_names);
-}
-
-//! Drag and drop: dropped folders load like "Open folder", dropped files like "Open files".
-void openDropped(const std::vector<std::string>& paths)
-{
-    std::vector<std::string> input_file_names;
+    // a single file stands for its whole folder, as the kinds open it
+    std::vector<std::string> files;
+    if (paths.size() == 1 && fs::is_regular_file(paths.front()))
+        collectFolderFiles(fs::path(paths.front()).parent_path().string(), files);
     for (const auto& path : paths)
     {
         if (fs::is_directory(path))
-            collectFolderFiles(path, input_file_names);
-        else
-            input_file_names.push_back(path);
+            collectFolderFiles(path, files);
+        else if (paths.size() > 1)
+            files.push_back(path);
     }
 
-    if (!input_file_names.empty())
-        loadFiles(input_file_names);
+    if (auto ui = kind->configure(recording_paths))
+    {
+        source_open_error.clear();
+        source_config_ui = std::move(ui);
+        source_config_files = std::move(files);
+        return;
+    }
+    std::string error;
+    const auto source = kind->open(recording_paths, error);
+    if (!source)
+    {
+        spdlog::error("Cannot read '{}' as {}: {}", paths.front(), kind->name(), error);
+        return;
+    }
+    loadFiles(files, source);
+}
+
+void openFolder()
+{
+    const std::string input_folder_name = mandeye::fd::SelectFolder("Select Mandeye data folder");
+    spdlog::info("Selected folder: '{}'", input_folder_name);
+    if (!input_folder_name.empty())
+        openRecording({ input_folder_name });
 }
 
 void openFiles()
 {
-    std::vector<std::string> input_file_names = mandeye::fd::OpenFileDialog("Load all files", mandeye::fd::All_Filter, true);
+    openRecording(mandeye::fd::OpenFileDialog("Load all files", RecordingSourceFactory::fileFilters(), true));
+}
 
-    loadFiles(input_file_names);
+//! Options window of the recording kind being opened; Open loads the recording.
+void source_config_window()
+{
+    bool open = true;
+    ImGui::Begin(source_config_ui->title().c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize);
+    if (source_config_ui->draw())
+    {
+        const auto source = source_config_ui->open(source_open_error);
+        if (source)
+        {
+            loadFiles(source_config_files, source);
+            open = false;
+        }
+    }
+    if (!source_open_error.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", source_open_error.c_str());
+    ImGui::End();
+    if (!open)
+        source_config_ui.reset();
+}
+
+//! The load warning, centred until closed.
+void load_warning_window()
+{
+    bool open = true;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::Begin("Nothing to show", &open, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", load_warning.c_str());
+    ImGui::End();
+    if (!open)
+        load_warning.clear();
 }
 
 void imu_data_gui()
@@ -1378,7 +1518,7 @@ void settings_gui()
         {
             ImGui::BeginTooltip();
             ImGui::Text("Max number of points per rendered chunk (one 'Index' step).");
-            ImGui::Text("Lower = shorter time span per chunk = finer time navigation with the Index slider.");
+            ImGui::Text("Lower = shorter time span per chunk = finer time navigation in the playback bar.");
             ImGui::EndTooltip();
         }
         ImGui::BeginDisabled(!is_init);
@@ -1535,6 +1675,261 @@ void settings_gui()
     }
 
     ImGui::End();
+}
+
+//! Absolute LiDAR time of chunk `i`'s first point [s].
+static double chunkStartSec(int i)
+{
+    return all_data[i].points_local.front().timestamp;
+}
+
+//! Time the playback bar spans [s]: from the first chunk's start to the last chunk's last point.
+static double playbackDurationSec()
+{
+    return std::max(0.0, all_data.back().points_local.back().timestamp - chunkStartSec(0));
+}
+
+//! Chunk shown at the playhead: the last one starting at or before it.
+//! @param t time since the first chunk's start [s]
+static int chunkAtSec(double t)
+{
+    const double abs_t = chunkStartSec(0) + t;
+    const auto it = std::upper_bound(
+        all_data.begin(),
+        all_data.end(),
+        abs_t,
+        [](double lhs, const AllData& rhs)
+        {
+            return lhs < rhs.points_local.front().timestamp;
+        });
+    return std::max(0, static_cast<int>(std::distance(all_data.begin(), it)) - 1);
+}
+
+//! "YYYY-MM-DD HH:MM:SS.mmm UTC" for a Unix-epoch time; empty when `sec` is not one.
+//! LiDARs synced to PTP/GNSS count from 1970; unsynced ones count from power-on, which
+//! stays far below the year-2000 cutoff.
+static std::string epochToUtcString(double sec)
+{
+    if (!(sec >= 946684800.0 && sec < 4102444800.0)) // 2000-01-01 .. 2100-01-01
+        return {};
+    const long long totalMs = std::llround(sec * 1000.0);
+    const std::time_t whole = static_cast<std::time_t>(totalMs / 1000);
+    std::tm tm{};
+#ifdef _WIN32
+    gmtime_s(&tm, &whole);
+#else
+    gmtime_r(&whole, &tm);
+#endif
+    char buf[48];
+    const size_t n = std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+    std::snprintf(buf + n, sizeof(buf) - n, ".%03d UTC", static_cast<int>(totalMs % 1000));
+    return buf;
+}
+
+//! Plays or pauses, replaying from the start once the end was reached -- shared by the
+//! Play/Pause button and Space.
+static void togglePlayback()
+{
+    if (!playback_playing && playhead_sec >= playbackDurationSec())
+    {
+        playhead_sec = 0.0;
+        index_rendered_points_local = 0;
+        playhead_index = 0;
+    }
+    playback_playing = !playback_playing;
+}
+
+//! Re-anchors the playhead on a chunk picked elsewhere (arrow keys, index field, Rebin),
+//! handles Space and advances the playhead while playing. Needs a valid index_rendered_points_local.
+static void updatePlayback()
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    if (index_rendered_points_local != playhead_index)
+        playhead_sec = chunkStartSec(index_rendered_points_local) - chunkStartSec(0);
+
+    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false))
+        togglePlayback();
+
+    if (playback_playing)
+    {
+        const double duration = playbackDurationSec();
+        playhead_sec += io.DeltaTime * playback_speed;
+        if (playhead_sec >= duration)
+        {
+            playhead_sec = duration;
+            playback_playing = false;
+        }
+        index_rendered_points_local = chunkAtSec(playhead_sec);
+    }
+    playhead_index = index_rendered_points_local;
+}
+
+//! Bar along the bottom of the window: Play/Pause, playhead time, speed, chunk index,
+//! chunk timestamp and a scrubbable timeline.
+static void playbackBar()
+{
+    const double duration = playbackDurationSec();
+    // The timeline starts at the first chunk.
+    auto pos = [duration](double t)
+    {
+        return static_cast<float>((t - chunkStartSec(0)) / duration);
+    };
+
+    // Motionless segments as green bands on the track, and the LAZ and IMU files as
+    // Gantt-style lanes under it, alternating shades telling neighbours apart.
+    std::vector<raylib_widgets::TimelineSpan> spans;
+    std::vector<raylib_widgets::TimelineLane> lanes;
+    if (duration > 0.0)
+    {
+        for (const auto& [from, to] : motionless_segments)
+            if (pos(to) >= 0.f && pos(from) <= 1.f)
+                spans.push_back({ pos(from), pos(to), IM_COL32(80, 200, 120, 110), "motionless" });
+
+        if (show_file_lanes)
+        {
+            const auto addLane =
+                [&](std::string name, std::string_view unit, const std::vector<InputFileSpan>& files, ImU32 shade, ImU32 altShade)
+            {
+                raylib_widgets::TimelineLane lane{ std::move(name), {} };
+                for (const InputFileSpan& f : files)
+                {
+                    if (f.count == 0)
+                        continue;
+                    std::ostringstream label;
+                    label << fs::path(f.file).filename().string() << "\n"
+                          << std::fixed << std::setprecision(3) << f.first - chunkStartSec(0) << " .. " << f.last - chunkStartSec(0)
+                          << " s (" << f.last - f.first << " s), " << f.count << " " << unit;
+                    lane.bars.push_back({ pos(f.first), pos(f.last), lane.bars.size() % 2 == 0 ? shade : altShade, label.str() });
+                }
+                if (!lane.bars.empty())
+                    lanes.push_back(std::move(lane));
+            };
+            addLane("LAZ", "points", file_spans.laz, IM_COL32(80, 140, 230, 255), IM_COL32(50, 100, 190, 255));
+            addLane("IMU", "samples", file_spans.imu, IM_COL32(230, 150, 60, 255), IM_COL32(190, 110, 40, 255));
+        }
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float timelineH = 18.f + ImGui::GetTextLineHeight();
+    const float barH = style.WindowPadding.y * 2.f + ImGui::GetFrameHeight() + style.ItemSpacing.y + timelineH +
+        raylib_widgets::kTimelineLaneHeight * static_cast<float>(lanes.size());
+    // NoNav: Space must not also press a focused bar button, and the arrows keep stepping chunks.
+    if (ImGui::BeginViewportSideBar(
+            "##playback",
+            ImGui::GetMainViewport(),
+            ImGuiDir_Down,
+            barH,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav))
+    {
+        if (ImGui::Button(playback_playing ? "Pause" : "Play", ImVec2(60.f, 0.f)))
+            togglePlayback();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Space");
+        ImGui::SameLine();
+        ImGui::Text("%7.1f / %.1f s", playhead_sec, duration);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::SliderFloat("Speed", &playback_speed, 0.1f, 50.f, "%.1fx", ImGuiSliderFlags_Logarithmic);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Playback rate, as a multiple of real time (" SHORTCUT_CTRL "+click to type)");
+
+        ImGui::SameLine();
+        ImGui::Dummy(ImVec2(20, 0));
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Index:");
+        ImGui::SameLine();
+        int tempIndex = index_rendered_points_local;
+        ImGui::SetNextItemWidth(ImGuiNumberWidth);
+        if (ImGui::InputInt("##irpli", &tempIndex, 1, 10))
+            index_rendered_points_local = std::clamp(tempIndex, 0, static_cast<int>(all_data.size()) - 1);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", laz_files[indexes_to_filename[index_rendered_points_local]].c_str());
+        ImGui::SameLine();
+        ImGui::Text("/ %d", static_cast<int>(all_data.size()) - 1);
+
+        ImGui::SameLine();
+        ImGui::Dummy(ImVec2(20, 0));
+        ImGui::SameLine();
+        const double ts = chunkStartSec(index_rendered_points_local);
+        const std::string utc = epochToUtcString(ts);
+        if (utc.empty())
+            ImGui::Text("Timestamp: %.6f [s]", ts);
+        else
+            ImGui::Text("Timestamp: %s", utc.c_str());
+        if (ImGui::IsItemHovered())
+        {
+            if (utc.empty())
+                ImGui::SetTooltip("Click to copy to clipboard");
+            else
+                ImGui::SetTooltip("%.6f [s] since 1970-01-01 UTC\nClick to copy to clipboard", ts);
+        }
+        if (ImGui::IsItemClicked())
+        {
+            char tmp[64];
+            snprintf(tmp, sizeof(tmp), "%.6f", ts);
+            ImGui::SetClipboardText(tmp);
+        }
+
+        float progress = duration > 0.0 ? static_cast<float>(playhead_sec / duration) : 0.f;
+        if (raylib_widgets::timeline("##timeline", progress, duration, timelineH, spans, lanes))
+        {
+            playhead_sec = progress * duration;
+            index_rendered_points_local = chunkAtSec(playhead_sec);
+            playhead_index = index_rendered_points_local;
+        }
+    }
+    ImGui::End();
+}
+
+//! Writes the points of every motionless segment to `folder`/motionless_NNN.laz, in the LiDAR frame and
+//! with their recorded timestamps.
+static void saveMotionlessSegments(const fs::path& folder)
+{
+    std::vector<std::vector<Eigen::Vector3d>> points(motionless_segments.size());
+    std::vector<std::vector<unsigned short>> intensities(motionless_segments.size());
+    std::vector<std::vector<double>> timestamps(motionless_segments.size());
+
+    // The segments are sorted and disjoint, so a point can only fall into the last one starting before it.
+    for (const auto& file_points : g_points_per_file)
+    {
+        for (const auto& p : file_points)
+        {
+            const auto next = std::upper_bound(
+                motionless_segments.begin(),
+                motionless_segments.end(),
+                p.timestamp,
+                [](double t, const std::pair<double, double>& segment)
+                {
+                    return t < segment.first;
+                });
+            if (next == motionless_segments.begin())
+                continue;
+            const size_t s = static_cast<size_t>(std::distance(motionless_segments.begin(), next)) - 1;
+            if (p.timestamp > motionless_segments[s].second)
+                continue;
+            points[s].push_back(p.point);
+            intensities[s].push_back(static_cast<unsigned short>(p.intensity));
+            timestamps[s].push_back(p.timestamp);
+        }
+    }
+
+    for (size_t s = 0; s < motionless_segments.size(); s++)
+    {
+        const auto [from, to] = motionless_segments[s];
+        std::ostringstream name;
+        name << "motionless_" << std::setw(3) << std::setfill('0') << s << ".laz";
+        const fs::path file = folder / name.str();
+        if (points[s].empty())
+        {
+            spdlog::warn("motionless segment {} has no points, '{}' not written", s, file.string());
+            continue;
+        }
+        const double origin = chunkStartSec(0);
+        if (exportLaz(file.string(), points[s], intensities[s], timestamps[s]))
+            spdlog::info("saved '{}': {:.3f} .. {:.3f} s, {} points", file.string(), from - origin, to - origin, points[s].size());
+        else
+            spdlog::error("problem with saving file: '{}'", file.string());
+    }
 }
 
 void display()
@@ -1755,7 +2150,7 @@ void display()
 
     const auto dropped = takeDroppedFiles();
     if (!dropped.empty())
-        openDropped(dropped);
+        openRecording(dropped);
 
     if (all_data.size() > 0)
     {
@@ -1770,6 +2165,8 @@ void display()
             index_rendered_points_local = 0;
         if (index_rendered_points_local >= all_data.size())
             index_rendered_points_local = all_data.size() - 1;
+
+        updatePlayback();
     }
 
     // ask to load the nearest photo
@@ -1785,7 +2182,7 @@ void display()
             if (ImGui::Button("Open folder"))
                 openFolder();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Select folder containing files for analyze (Ctrl+O), or drop folders/files on the window");
+                ImGui::SetTooltip("Select folder containing files for analyze (" SHORTCUT_CTRL "+O), or drop folders/files on the window");
 
             ImGui::SameLine();
 
@@ -1797,7 +2194,20 @@ void display()
                 if (ImGui::MenuItem("Open files"))
                     openFiles();
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Select files for analyze");
+                    ImGui::SetTooltip("Select the files of a recording (Mandeye LAZ/CSV, ROS1 bag, MCAP, ...), or drop them on the window");
+                ImGui::MenuItem("Skip first file", nullptr, &skip_first_file);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Drop the points of the first LAZ file on the next load, as step 1 does");
+
+                ImGui::Separator();
+                if (ImGui::MenuItem("Save motionless segments as LAZ", nullptr, false, is_init && !motionless_segments.empty()))
+                {
+                    const std::string folder = mandeye::fd::SelectFolder("Select folder for motionless segments");
+                    if (!folder.empty())
+                        saveMotionlessSegments(folder);
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Write the points of each green 'motionless' band to its own motionless_NNN.laz in a chosen folder");
 
                 ImGui::EndPopup();
             }
@@ -1862,6 +2272,9 @@ void display()
                 ImGui::SetTooltip("Show the mean and covariance ellipsoid representation");
 
             ImGui::MenuItem("Show IMU data", nullptr, &show_imu_data);
+            ImGui::MenuItem("Show files on the timeline", nullptr, &show_file_lanes);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("LAZ and IMU csv files as lanes under the playback timeline, Gantt-style");
             ImGui::MenuItem("Show cameras data", nullptr, &show_cameras_data);
 
             ImGui::MenuItem("Intensity shading", nullptr, &intensity_shading);
@@ -1906,55 +2319,6 @@ void display()
         ImGui::SameLine();
         ImGui::Dummy(ImVec2(20, 0));
         ImGui::SameLine();
-
-        if (all_data.size() > 0)
-        {
-            int tempIndex = index_rendered_points_local;
-            ImGui::Text("Index: ");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Index of rendered points local");
-            ImGui::SameLine();
-            ImGui::PushItemWidth(ImGuiNumberWidth);
-            ImGui::SliderInt("##irpls", &tempIndex, 0, static_cast<int>(all_data.size() - 1));
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::BeginTooltip();
-                std::string fn = laz_files[indexes_to_filename[index_rendered_points_local]];
-                ImGui::Text(fn.c_str());
-                ImGui::EndTooltip();
-            }
-            ImGui::SameLine();
-            ImGui::InputInt("##irpli", &tempIndex, 1, 10);
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::BeginTooltip();
-                std::string fn = laz_files[indexes_to_filename[index_rendered_points_local]];
-                ImGui::Text(fn.c_str());
-                ImGui::EndTooltip();
-            }
-            ImGui::PopItemWidth();
-
-            if ((tempIndex >= 0) && (tempIndex < all_data.size()))
-                index_rendered_points_local = tempIndex;
-
-            ImGui::SameLine();
-            double ts = all_data[index_rendered_points_local].points_local[0].timestamp; // * 1e9;
-            ImGui::Text("Timestamp: %.6f [ns]", ts);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Click to copy to clipboard");
-            if (ImGui::IsItemClicked())
-            {
-                char tmp[64];
-                snprintf(tmp, sizeof(tmp), "%.6f", ts);
-                ImGui::SetClipboardText(tmp);
-            }
-
-            ImGui::SameLine();
-            ImGui::Dummy(ImVec2(20, 0));
-            ImGui::SameLine();
-        }
-
-        ImGui::SameLine();
         ImGui::Text("(%.1f FPS)", ImGui::GetIO().Framerate);
 
         ImGui::SameLine(
@@ -1974,6 +2338,9 @@ void display()
 
         ImGui::EndMainMenuBar();
     }
+
+    if (!all_data.empty())
+        playbackBar();
 
     info_window(infoLines, appShortcuts);
 
@@ -2001,6 +2368,12 @@ void display()
 
     if (is_settings_gui)
         settings_gui();
+
+    if (source_config_ui)
+        source_config_window();
+
+    if (!load_warning.empty())
+        load_warning_window();
 
     rlImGuiEnd();
 }
@@ -2047,19 +2420,8 @@ int main(int argc, char* argv[])
         initGL(&argc, argv, winTitle, display, mouse);
         ImPlot::CreateContext();
 
-        if (argc == 2)
-        {
-            std::vector<std::string> input_file_names;
-
-            if (fs::exists(argv[1]))
-            {
-                for (const auto& entry : fs::recursive_directory_iterator(argv[1]))
-                    if (entry.is_regular_file())
-                        input_file_names.push_back(entry.path().string());
-
-                loadFiles(input_file_names);
-            }
-        }
+        if (argc == 2 && fs::exists(argv[1]))
+            openRecording({ argv[1] });
 
         mainLoop();
 

@@ -75,6 +75,9 @@ target_sources(lidar_odometry_py
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/lidar_odometry_utils.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/lidar_odometry_utils_optimizers.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/points_global_spill.cpp
+        ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/output_folders.cpp
+        ${CMAKE_SOURCE_DIR}/recording_sources/laz_csv_source.cpp
+        ${CMAKE_SOURCE_DIR}/recording_sources/recording_source_factory.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/raw_cloud_loader.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/toml_io.cpp
 )
@@ -120,6 +123,7 @@ target_include_directories(core_py
 target_include_directories(lidar_odometry_py
     PRIVATE ${pybind11_SOURCE_DIR}/include
             ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1
+            ${CMAKE_SOURCE_DIR}/recording_sources
             ${REPOSITORY_DIRECTORY}/core/include
             ${REPOSITORY_DIRECTORY}/core_hd_mapping/include
             ${EIGEN3_INCLUDE_DIR}
@@ -266,36 +270,7 @@ set_target_properties(multi_session_registration_py PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
 )
 
-if(WIN32)
-    add_custom_command(
-        TARGET core_py
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:core_py>
-                "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-        COMMAND_EXPAND_LISTS
-    )
-    
-    add_custom_command(
-        TARGET lidar_odometry_py
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:lidar_odometry_py>
-                "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-        COMMAND_EXPAND_LISTS
-    )
-    
-    add_custom_command(
-        TARGET multi_view_tls_registration_py
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:multi_view_tls_registration_py>
-                "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-        COMMAND_EXPAND_LISTS
-    )
-    add_custom_command(
-    TARGET multi_session_registration_py
-    POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy
-        $<TARGET_RUNTIME_DLLS:multi_session_registration_py>
-        "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-    COMMAND_EXPAND_LISTS
-    )
-endif()
+hdmapping_copy_runtime_dlls(core_py)
+hdmapping_copy_runtime_dlls(lidar_odometry_py)
+hdmapping_copy_runtime_dlls(multi_view_tls_registration_py)
+hdmapping_copy_runtime_dlls(multi_session_registration_py)

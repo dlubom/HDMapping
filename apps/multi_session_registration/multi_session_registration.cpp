@@ -1,7 +1,11 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <map>
+#include <sstream>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -18,6 +22,7 @@
 
 #include <Core/export_laz.h>
 #include <Core/icp.h>
+#include <Core/instrument_offset.h>
 #include <Core/ndt.h>
 #include <Core/observation_picking.h>
 #include <Core/pfd_wrapper.hpp>
@@ -37,6 +42,9 @@
 
 #include <HDMapping/Assert.h>
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
+#include <HDMapping/SessionPaths.h>
+
+#include <RaylibWidgets/PlatformKeys.h>
 
 #ifdef _WIN32
 #include "resource.h"
@@ -55,7 +63,6 @@
 #ifdef HDMAPPING_GUI_BRIDGE
 #include "step3_io_operations.h"
 #endif
-#include <HDMapping/SessionPaths.h>
 
 std::string winTitle = std::string("Step 3 (Multi session registration) ") + HDMAPPING_CONFIGURE_PROJECT_VERSION;
 
@@ -69,73 +76,73 @@ std::vector<std::string> infoLines = {
 
 // App specific shortcuts (Type and Shortcut are just for easy reference)
 static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "" },
-                                                         { "", "Ctrl+A", "Add session(s)" },
+                                                         { "", SHORTCUT_CTRL "+A", "Add session(s)" },
                                                          { "", "B", "" },
-                                                         { "", "Ctrl+B", "" },
+                                                         { "", SHORTCUT_CTRL "+B", "" },
                                                          { "", "C", "" },
-                                                         { "", "Ctrl+C", "" },
+                                                         { "", SHORTCUT_CTRL "+C", "" },
                                                          { "", "D", "" },
-                                                         { "", "Ctrl+D", "Remove session(s)" },
+                                                         { "", SHORTCUT_CTRL "+D", "Remove session(s)" },
                                                          { "", "E", "" },
-                                                         { "", "Ctrl+E", "" },
+                                                         { "", SHORTCUT_CTRL "+E", "" },
                                                          { "", "F", "" },
-                                                         { "", "Ctrl+F", "" },
+                                                         { "", SHORTCUT_CTRL "+F", "" },
                                                          { "", "G", "" },
-                                                         { "", "Ctrl+G", "Move center of rotation to gizmo" },
+                                                         { "", SHORTCUT_CTRL "+G", "Move center of rotation to gizmo" },
                                                          { "", "H", "" },
-                                                         { "", "Ctrl+H", "" },
+                                                         { "", SHORTCUT_CTRL "+H", "" },
                                                          { "", "I", "" },
-                                                         { "", "Ctrl+I", "" },
+                                                         { "", SHORTCUT_CTRL "+I", "" },
                                                          { "", "J", "" },
-                                                         { "", "Ctrl+K", "" },
+                                                         { "", SHORTCUT_CTRL "+K", "" },
                                                          { "", "K", "" },
-                                                         { "", "Ctrl+K", "" },
+                                                         { "", SHORTCUT_CTRL "+K", "" },
                                                          { "", "L", "" },
-                                                         { "", "Ctrl+L", "Load sessions" },
+                                                         { "", SHORTCUT_CTRL "+L", "Load sessions" },
                                                          { "", "M", "" },
-                                                         { "", "Ctrl+M", "Manual loop closure" },
+                                                         { "", SHORTCUT_CTRL "+M", "Manual loop closure" },
                                                          { "", "N", "" },
-                                                         { "", "Ctrl+N", "" },
+                                                         { "", SHORTCUT_CTRL "+N", "" },
                                                          { "", "O", "" },
-                                                         { "", "Ctrl+O", "Open project" },
+                                                         { "", SHORTCUT_CTRL "+O", "Open project" },
                                                          { "", "P", "" },
-                                                         { "", "Ctrl+P", "" },
+                                                         { "", SHORTCUT_CTRL "+P", "" },
                                                          { "", "Q", "" },
-                                                         { "", "Ctrl+Q", "" },
+                                                         { "", SHORTCUT_CTRL "+Q", "" },
                                                          { "", "R", "" },
-                                                         { "", "Ctrl+R", "Random colors per session" },
+                                                         { "", SHORTCUT_CTRL "+R", "Random colors per session" },
                                                          { "", "Shift+R", "" },
                                                          { "", "S", "" },
-                                                         { "", "Ctrl+S", "Save project" },
-                                                         { "", "Ctrl+Shift+S", "Save project as" },
+                                                         { "", SHORTCUT_CTRL "+S", "Save project" },
+                                                         { "", SHORTCUT_CTRL "+Shift+S", "Save project as" },
                                                          { "", "T", "" },
-                                                         { "", "Ctrl+T", "" },
+                                                         { "", SHORTCUT_CTRL "+T", "" },
                                                          { "", "U", "" },
-                                                         { "", "Ctrl+U", "" },
+                                                         { "", SHORTCUT_CTRL "+U", "" },
                                                          { "", "V", "" },
-                                                         { "", "Ctrl+V", "" },
+                                                         { "", SHORTCUT_CTRL "+V", "" },
                                                          { "", "W", "" },
-                                                         { "", "Ctrl+W", "" },
+                                                         { "", SHORTCUT_CTRL "+W", "" },
                                                          { "", "X", "" },
-                                                         { "", "Ctrl+X", "" },
+                                                         { "", SHORTCUT_CTRL "+X", "" },
                                                          { "", "Y", "" },
-                                                         { "", "Ctrl+Y", "" },
+                                                         { "", SHORTCUT_CTRL "+Y", "" },
                                                          { "", "Z", "" },
-                                                         { "", "Ctrl+Z", "" },
+                                                         { "", SHORTCUT_CTRL "+Z", "" },
                                                          { "", "Shift+Z", "" },
                                                          { "", "1-9", "" },
                                                          { "Special keys", "Up arrow", "" },
                                                          { "", "Shift + up arrow", "" },
-                                                         { "", "Ctrl + up arrow", "" },
+                                                         { "", SHORTCUT_CTRL " + up arrow", "" },
                                                          { "", "Down arrow", "" },
                                                          { "", "Shift + down arrow", "" },
-                                                         { "", "Ctrl + down arrow", "" },
+                                                         { "", SHORTCUT_CTRL " + down arrow", "" },
                                                          { "", "Left arrow", "" },
                                                          { "", "Shift + left arrow", "" },
-                                                         { "", "Ctrl + left arrow", "" },
+                                                         { "", SHORTCUT_CTRL " + left arrow", "" },
                                                          { "", "Right arrow", "" },
                                                          { "", "Shift + right arrow", "" },
-                                                         { "", "Ctrl + right arrow", "" },
+                                                         { "", SHORTCUT_CTRL " + right arrow", "" },
                                                          { "", "Pg down", "" },
                                                          { "", "Pg up", "" },
                                                          { "", "- key", "" },
@@ -145,9 +152,10 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "
                                                          { "", "Scroll", "" },
                                                          { "", "Shift + scroll", "" },
                                                          { "", "Shift + drag", "" },
-                                                         { "", "Ctrl + left click", "" },
-                                                         { "", "Ctrl + right click", "change center of rotation" },
-                                                         { "", "Ctrl + middle click", "change center of rotation" } };
+                                                         { "", SHORTCUT_CTRL " + left click", "" },
+                                                         { "", SHORTCUT_CTRL " + right click", "rotation center / loop closure target" },
+                                                         { "", SHORTCUT_CTRL " + middle click", "rotation center / loop closure target" },
+                                                         { "", "Shift + middle/right click", "loop closure source" } };
 
 float m_gizmo[] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 
@@ -168,6 +176,7 @@ bool gizmo_all_sessions = false;
 //!< Stashed Gizmo update when ImGuizmo::IsUsing(). index is sessionId
 std::map<size_t, std::vector<Eigen::Affine3d>> session_drag_preview_poses;
 bool is_ndt_gui = false;
+bool is_instrument_offset_gui = false;
 bool is_loop_closure_gui = false;
 bool prev_is_loop_closure_gui = false;
 bool remove_gui = false;
@@ -304,6 +313,14 @@ static void optimizeProjectFromGui()
         "optimize_project",
         { { "edge_indices", std::move(indices) } },
         { { "motion_model_sigmas", poseComponents(motion_model_weights) }, { "iterations", nr_iter } });
+}
+
+//! Gives every session's point clouds the current point_size (View > Points size, keys 1-9).
+void applyPointSizeToSessions()
+{
+    for (auto& session : sessions)
+        for (auto& point_cloud : session.point_clouds_container.point_clouds)
+            point_cloud.point_size = point_size;
 }
 
 void ndt_gui()
@@ -492,6 +509,245 @@ void ndt_gui()
 #endif
 }
 
+//! Tools > Instrument offset: the fixed pose of one instrument (e.g. a camera session) relative to another (e.g. the
+//! lidar session) on the same rig, fitted from their paths (instrument_offset::estimate).
+void instrument_offset_gui()
+{
+    static int reference_index = 0;
+    static int instrument_index = 1;
+    static double time_shift_s = 0.0;
+    static instrument_offset::Options options;
+    static instrument_offset::Result result;
+    static std::string reference_name, instrument_name, status;
+    static int camera_session = 1; // 0: the reference is the camera, 1: the instrument is
+    static int camera_axes = 0; // instrument_offset::CameraAxes: 0 FLU, 1 optical
+    static std::string camera_text; // the cam_<lens>.json "extrinsics" block shown for copying
+
+    if (!ImGui::Begin("Instrument offset", &is_instrument_offset_gui, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::End();
+        return;
+    }
+
+    const int n = static_cast<int>(sessions.size());
+    reference_index = std::clamp(reference_index, 0, std::max(n - 1, 0));
+    instrument_index = std::clamp(instrument_index, 0, std::max(n - 1, 0));
+    const auto session_label = [](int i)
+    {
+        const fs::path p(sessions[i].session_file_name);
+        return std::to_string(i) + ": " + (p.parent_path().filename() / p.filename()).string();
+    };
+    const auto session_combo = [&](const char* label, int& index)
+    {
+        if (ImGui::BeginCombo(label, n > 0 ? session_label(index).c_str() : ""))
+        {
+            for (int i = 0; i < n; i++)
+                if (ImGui::Selectable(session_label(i).c_str(), i == index))
+                    index = i;
+            ImGui::EndCombo();
+        }
+    };
+
+    ImGui::Text("frame * instrument(t) = reference(t + time shift) * offset");
+    session_combo("Reference (e.g. lidar)", reference_index);
+    session_combo("Instrument (e.g. camera)", instrument_index);
+    ImGui::InputDouble("Instrument time shift [s]", &time_shift_s, 0.001, 0.01, "%.4f");
+    ImGui::Checkbox("Estimate time shift", &options.estimate_time_shift);
+    ImGui::Checkbox("Estimate frame (sessions not registered)", &options.estimate_frame);
+    ImGui::Checkbox("Estimate scale of the instrument path", &options.estimate_scale);
+
+    ImGui::BeginDisabled(n < 2 || reference_index == instrument_index);
+    if (ImGui::Button("Compute"))
+    {
+        result = instrument_offset::estimate(
+            instrument_offset::session_trajectory(sessions[reference_index]),
+            instrument_offset::session_trajectory(sessions[instrument_index]),
+            time_shift_s,
+            options);
+        reference_name = session_label(reference_index);
+        instrument_name = session_label(instrument_index);
+        status = result.valid ? "" : "No result: the instrument path does not overlap the reference path in time";
+        if (result.valid)
+        {
+            time_shift_s = result.time_shift_s;
+            const Eigen::Quaterniond q(result.offset.linear());
+            spdlog::info(
+                "instrument offset {} -> {}: t [{:.4f} {:.4f} {:.4f}] m, q xyzw [{:.6f} {:.6f} {:.6f} {:.6f}], time shift {:.4f} s, "
+                "scale {:.6f}, rms {:.2f} mm / {:.3f} deg, {} pairs",
+                reference_name,
+                instrument_name,
+                result.offset.translation().x(),
+                result.offset.translation().y(),
+                result.offset.translation().z(),
+                q.x(),
+                q.y(),
+                q.z(),
+                q.w(),
+                result.time_shift_s,
+                result.scale,
+                result.rms_translation_m * 1000.0,
+                result.rms_rotation_deg,
+                result.pairs);
+        }
+    }
+    ImGui::EndDisabled();
+
+    if (!status.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", status.c_str());
+
+    if (result.valid)
+    {
+        const Eigen::Vector3d t = result.offset.translation();
+        const Eigen::Quaterniond q(result.offset.linear());
+        const TaitBryanPose tb = pose_tait_bryan_from_affine_matrix(result.offset);
+        const TaitBryanPose fr = pose_tait_bryan_from_affine_matrix(result.frame);
+        const Eigen::Matrix4d m = result.offset.matrix();
+
+        ImGui::Separator();
+        ImGui::Text("%s -> %s", reference_name.c_str(), instrument_name.c_str());
+        ImGui::Text("translation [m]      %.4f %.4f %.4f", t.x(), t.y(), t.z());
+        ImGui::Text("quaternion x y z w   %.6f %.6f %.6f %.6f", q.x(), q.y(), q.z(), q.w());
+        ImGui::Text("om fi ka [deg]       %.3f %.3f %.3f", rad2deg(tb.om), rad2deg(tb.fi), rad2deg(tb.ka));
+        for (int r = 0; r < 4; r++)
+            ImGui::Text("%10.6f %10.6f %10.6f %10.6f", m(r, 0), m(r, 1), m(r, 2), m(r, 3));
+        ImGui::Text("time shift [s] %.4f, scale %.6f", result.time_shift_s, result.scale);
+        ImGui::Text(
+            "frame: t [m] %.4f %.4f %.4f, om fi ka [deg] %.3f %.3f %.3f",
+            fr.px,
+            fr.py,
+            fr.pz,
+            rad2deg(fr.om),
+            rad2deg(fr.fi),
+            rad2deg(fr.ka));
+        ImGui::Text("pairs %d, residual rms %.2f mm / %.3f deg", result.pairs, result.rms_translation_m * 1000.0, result.rms_rotation_deg);
+
+        // the offset as a camera calibration: cam_<lens>.json extrinsics (camera_lidar_calibration,
+        // camera_lidar_trajectory_viewer), the camera optical frame in the lidar frame
+        ImGui::Separator();
+        ImGui::Text("Camera calibration (cam_<lens>.json extrinsics, camera optical frame in the lidar frame)");
+        ImGui::RadioButton(("Camera = reference " + reference_name).c_str(), &camera_session, 0);
+        ImGui::RadioButton(("Camera = instrument " + instrument_name).c_str(), &camera_session, 1);
+        ImGui::Combo(
+            "Camera session axes",
+            &camera_axes,
+            "FLU: x = optical axis, y left, z up (charuco_trajectory)\0Optical: x right, y down, z forward\0");
+        const instrument_offset::CameraExtrinsics ce = instrument_offset::camera_extrinsics(
+            result, camera_session == 0, camera_axes == 0 ? instrument_offset::CameraAxes::Flu : instrument_offset::CameraAxes::Optical);
+        const Eigen::Matrix3d cam_r = ce.camera_in_lidar.linear();
+        const Eigen::Vector3d cam_c = ce.camera_in_lidar.translation();
+        const Eigen::Matrix4d lidar_to_camera = ce.camera_in_lidar.inverse().matrix();
+        {
+            std::ostringstream o;
+            o << std::setprecision(17);
+            const auto row = [&o](std::initializer_list<double> values)
+            {
+                o << "[";
+                const char* sep = "";
+                for (double v : values)
+                {
+                    o << sep << v;
+                    sep = ", ";
+                }
+                o << "]";
+            };
+            const auto& T = lidar_to_camera;
+            o << "\"extrinsics\": {\n    \"T_lidar_to_camera_4x4\": [\n";
+            for (int r = 0; r < 4; r++)
+            {
+                o << "        ";
+                row({ T(r, 0), T(r, 1), T(r, 2), T(r, 3) });
+                o << (r < 3 ? ",\n" : "\n");
+            }
+            o << "    ],\n    \"camera_position_in_world_xyz\": ";
+            row({ cam_c.x(), cam_c.y(), cam_c.z() });
+            o << ",\n    \"camera_rotation_matrix_in_world\": [\n";
+            for (int r = 0; r < 3; r++)
+            {
+                o << "        ";
+                row({ cam_r(r, 0), cam_r(r, 1), cam_r(r, 2) });
+                o << (r < 2 ? ",\n" : "\n");
+            }
+            o << "    ]\n}";
+            camera_text = o.str();
+        }
+        ImGui::Text(
+            "camera position in the lidar frame [m] %.4f %.4f %.4f, optical axis %.3f %.3f %.3f",
+            cam_c.x(),
+            cam_c.y(),
+            cam_c.z(),
+            cam_r(0, 2),
+            cam_r(1, 2),
+            cam_r(2, 2));
+        ImGui::Text("trajectory viewer Time offset (s) %.6f", ce.trajectory_viewer_time_offset_s);
+        ImGui::InputTextMultiline(
+            "##camera_extrinsics",
+            camera_text.data(),
+            camera_text.size() + 1,
+            ImVec2(ImGui::GetFontSize() * 50.0f, ImGui::GetTextLineHeightWithSpacing() * 15.0f),
+            ImGuiInputTextFlags_ReadOnly);
+        if (ImGui::Button("Copy extrinsics"))
+            ImGui::SetClipboardText(camera_text.c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Paste over the \"extrinsics\" block of a cam_<lens>.json");
+        ImGui::Separator();
+
+        nlohmann::json j;
+        j["reference_session"] = sessions.size() > static_cast<size_t>(reference_index) ? sessions[reference_index].session_file_name : "";
+        j["instrument_session"] =
+            sessions.size() > static_cast<size_t>(instrument_index) ? sessions[instrument_index].session_file_name : "";
+        j["model"] = "frame * instrument(t) = reference(t + time_shift) * offset, instrument translation scaled by scale";
+        j["time_shift_s"] = result.time_shift_s;
+        j["scale"] = result.scale;
+        j["pairs"] = result.pairs;
+        j["translation_m"] = { t.x(), t.y(), t.z() };
+        j["quaternion_xyzw"] = { q.x(), q.y(), q.z(), q.w() };
+        j["om_fi_ka_deg"] = { rad2deg(tb.om), rad2deg(tb.fi), rad2deg(tb.ka) };
+        j["matrix_row_major"] = nlohmann::json::array();
+        j["frame_matrix_row_major"] = nlohmann::json::array();
+        for (int r = 0; r < 4; r++)
+        {
+            j["matrix_row_major"].push_back({ m(r, 0), m(r, 1), m(r, 2), m(r, 3) });
+            const Eigen::Matrix4d f = result.frame.matrix();
+            j["frame_matrix_row_major"].push_back({ f(r, 0), f(r, 1), f(r, 2), f(r, 3) });
+        }
+        j["residual"] = { { "rms_translation_m", result.rms_translation_m }, { "rms_rotation_deg", result.rms_rotation_deg } };
+        nlohmann::json cam;
+        cam["camera_session"] = j[camera_session == 0 ? "reference_session" : "instrument_session"];
+        cam["camera_session_axes"] = camera_axes == 0 ? "flu" : "optical";
+        cam["trajectory_viewer_time_offset_s"] = ce.trajectory_viewer_time_offset_s;
+        cam["extrinsics"]["camera_position_in_world_xyz"] = { cam_c.x(), cam_c.y(), cam_c.z() };
+        cam["extrinsics"]["camera_rotation_matrix_in_world"] = nlohmann::json::array();
+        cam["extrinsics"]["T_lidar_to_camera_4x4"] = nlohmann::json::array();
+        for (int r = 0; r < 4; r++)
+        {
+            if (r < 3)
+                cam["extrinsics"]["camera_rotation_matrix_in_world"].push_back({ cam_r(r, 0), cam_r(r, 1), cam_r(r, 2) });
+            cam["extrinsics"]["T_lidar_to_camera_4x4"].push_back(
+                { lidar_to_camera(r, 0), lidar_to_camera(r, 1), lidar_to_camera(r, 2), lidar_to_camera(r, 3) });
+        }
+        j["camera"] = cam;
+
+        if (ImGui::Button("Copy as JSON"))
+            ImGui::SetClipboardText(j.dump(2).c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Save as JSON..."))
+        {
+            const std::string path = mandeye::fd::SaveFileDialog(
+                "Save instrument offset", { "JSON file (*.json)", "*.json" }, ".json", "instrument_offset.json");
+            if (!path.empty())
+            {
+                std::ofstream out(fs::path(path), std::ios::binary);
+                out << j.dump(2) << "\n";
+                if (out)
+                    std::cout << "instrument offset saved to '" << path << "'" << std::endl;
+                else
+                    std::cerr << "could not write '" << path << "'" << std::endl;
+            }
+        }
+    }
+    ImGui::End();
+}
+
 // Places the edge gizmo at the active edge's target pose.
 void setGizmoFromActiveEdge()
 {
@@ -514,7 +770,7 @@ bool canEdgeBeActivated(const int i)
         return false;
     }
     const auto& e = edges[i];
-    return visible_sessions.contains(e.index_session_from) && visible_sessions.contains(e.index_session_to);
+    return e.is_valid && visible_sessions.contains(e.index_session_from) && visible_sessions.contains(e.index_session_to);
 }
 
 // Makes edge `i` active. The manipulate-edge view draws the scans picked by first/second_session_index and
@@ -525,6 +781,11 @@ void setActiveEdge(const int i)
     HDMAPPING_ASSERT(i >= 0 && i < (int)edges.size(), "Edge outside bounds");
 
     if (i < 0 || i >= (int)edges.size())
+        return;
+
+    // HDMAPPING_ASSERT only logs in release: an edge of a removed or hidden session must not get here.
+    HDMAPPING_ASSERT(canEdgeBeActivated(i), "Edge cannot be activated");
+    if (!canEdgeBeActivated(i))
         return;
 
     const Edge& e = edges[i];
@@ -616,9 +877,7 @@ void loop_closure_gui()
             if (point_size < 1)
                 point_size = 1;
             if (tmp_point_size != point_size)
-                for (auto& session : sessions)
-                    for (auto& point_cloud : session.point_clouds_container.point_clouds)
-                        point_cloud.point_size = point_size;
+                applyPointSizeToSessions();
         }
 
         ImGui::Text("Manualy adding edges from session %d to %d", first_session_index, second_session_index);
@@ -730,13 +989,14 @@ void loop_closure_gui()
             const auto& e = edges[i];
             // session:scan -> session:scan
             ImGui::Text(
-                "%s edge %d: %d:%d -> %d:%d",
+                "%s edge %d: %d:%d -> %d:%d%s",
                 (manipulate_active_edge && i == index_active_edge) ? ">" : " ",
                 i,
                 e.index_session_from,
                 e.index_from,
                 e.index_session_to,
-                e.index_to);
+                e.index_to,
+                e.is_valid ? "" : " (session removed)");
             ImGui::SameLine();
             char buttonLabel[128];
             snprintf(buttonLabel, sizeof(buttonLabel), "Set Active##%d", i);
@@ -810,7 +1070,12 @@ void loop_closure_gui()
                         if (index_active_edge >= (int)edges.size())
                             index_active_edge = (int)edges.size() - 1;
                         if (index_active_edge != prev_index_active_edge)
-                            setActiveEdge(index_active_edge);
+                        {
+                            if (canEdgeBeActivated(index_active_edge))
+                                setActiveEdge(index_active_edge);
+                            else
+                                index_active_edge = prev_index_active_edge;
+                        }
                     }
                 }
 
@@ -1209,19 +1474,22 @@ static void resetProjectEdgeSelection()
     index_loop_closure_source = index_loop_closure_target = 0;
 }
 
-static void resetProjectSelection()
+static void resetProjectSelection(bool keep_session_gizmo = false)
 {
     session_drag_preview_poses.clear();
     resetProjectEdgeSelection();
     is_loop_closure_gui = false;
-    index_gizmo = old_index_gizmo = -1;
-    index_gt = -1;
+    index_gizmo = index_gt = -1;
     for (std::size_t i = 0; i < sessions.size(); ++i)
     {
-        sessions[i].is_gizmo = false;
+        if (!keep_session_gizmo)
+            sessions[i].is_gizmo = false;
+        if (sessions[i].is_gizmo)
+            index_gizmo = static_cast<int>(i);
         if (sessions[i].is_ground_truth)
             index_gt = static_cast<int>(i);
     }
+    old_index_gizmo = index_gizmo;
     old_index_gt = index_gt;
 }
 
@@ -1422,9 +1690,9 @@ void loadDroppedFiles()
 }
 
 // Refresh the window after committing a complete revision of the project.
-static void refreshProjectSessions()
+static void refreshProjectSessions(bool keep_session_gizmo = false)
 {
-    resetProjectSelection();
+    resetProjectSelection(keep_session_gizmo);
     for (auto& session : sessions)
     {
         auto& clouds = session.point_clouds_container;
@@ -1441,9 +1709,8 @@ static void refreshProjectSessions()
         clouds.xy_grid_10x10 = gui_xy_grid_10x10;
         clouds.xy_grid_1x1 = gui_xy_grid_1x1;
         clouds.xy_grid_01x01 = gui_xy_grid_01x01;
-        for (auto& scan : clouds.point_clouds)
-            scan.point_size = point_size;
     }
+    applyPointSizeToSessions();
     assignDistinctSessionColors(sessions);
     invalidateSessionRenderers();
     time_stamp_offset = 0.0;
@@ -1927,7 +2194,7 @@ namespace
             {
                 proc::EditProject(request, project_settings, sessions);
                 if (request.operation == "project.remove_session")
-                    refreshProjectSessions();
+                    refreshProjectSessions(true);
                 else
                     index_gt = old_index_gt = request.scope.at("session_index").get<int>();
                 return describeProject();
@@ -2530,6 +2797,8 @@ void display()
 
         for (size_t i = 0; i < edges.size(); i++)
         {
+            if (!edges[i].is_valid)
+                continue;
             int index_src = edges[i].index_from;
             int index_trg = edges[i].index_to;
 
@@ -2867,7 +3136,11 @@ void display()
         }
     }
 
+    // Keys 1-9 set point_size, which the sessions' point clouds don't read by themselves
+    const int point_size_before_keys = point_size;
     view_kbd_shortcuts();
+    if (point_size != point_size_before_keys)
+        applyPointSizeToSessions();
 
     if (IsFileDropped())
         loadDroppedFiles();
@@ -2942,11 +3215,11 @@ void display()
     {
         if (ImGui::BeginMenu("File"))
         {
-            if (ImGui::MenuItem("Open project", "Ctrl+O"))
+            if (ImGui::MenuItem("Open project", SHORTCUT_CTRL "+O"))
                 openProject();
-            if (ImGui::MenuItem("Save project", "Ctrl+S", nullptr, project_settings.session_file_names.size() > 0))
+            if (ImGui::MenuItem("Save project", SHORTCUT_CTRL "+S", nullptr, project_settings.session_file_names.size() > 0))
                 saveProject();
-            if (ImGui::MenuItem("Save project as...", "Ctrl+Shift+S", nullptr, project_settings.session_file_names.size() > 0))
+            if (ImGui::MenuItem("Save project as...", SHORTCUT_CTRL "+Shift+S", nullptr, project_settings.session_file_names.size() > 0))
                 saveProjectAs();
             if (ImGui::IsItemHovered() && !project_file_name.empty())
                 ImGui::SetTooltip("Current project: %s", project_file_name.c_str());
@@ -2957,12 +3230,13 @@ void display()
 #endif
             ImGui::Separator();
 
-            if (ImGui::MenuItem("Add session(s)", "Ctrl+A"))
+            if (ImGui::MenuItem("Add session(s)", SHORTCUT_CTRL "+A"))
                 addSession();
-            if (ImGui::MenuItem("Remove session(s)", "Ctrl+D", nullptr, project_settings.session_file_names.size() > 0))
+            if (ImGui::MenuItem("Remove session(s)", SHORTCUT_CTRL "+D", nullptr, project_settings.session_file_names.size() > 0))
                 remove_gui = true;
 
-            if (ImGui::MenuItem("Load sessions", "Ctrl+L", nullptr, (project_settings.session_file_names.size() > 0) && !loaded_sessions))
+            if (ImGui::MenuItem(
+                    "Load sessions", SHORTCUT_CTRL "+L", nullptr, (project_settings.session_file_names.size() > 0) && !loaded_sessions))
                 loadSessions();
 
             ImGui::Separator();
@@ -2993,6 +3267,26 @@ void display()
                 }
                 ImGui::EndMenu();
             }
+
+            if (ImGui::MenuItem("Save all point clouds as single LAZ", nullptr, nullptr, projectWorkAvailable()))
+            {
+                const std::string output_file_name = mandeye::fd::SaveFileDialog(
+                    "Save all point clouds as single LAZ", mandeye::fd::LAS_LAZ_filter, ".laz", "all_sessions.laz");
+                if (!output_file_name.empty())
+                {
+                    if (save_all_sessions_to_las(sessions, output_file_name))
+                        std::cout << "Saved: " << output_file_name << std::endl;
+                    else
+                        pfd::message("Export failed", "Could not write '" + output_file_name + "'", pfd::choice::ok, pfd::icon::error);
+                }
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(
+                    "Merge the visible scans of all visible sessions, with their current poses, into one las/laz file.\n"
+                    "point_source_ID = session index. Points are written as loaded: with 'Downsample during load' on,\n"
+                    "the file is downsampled too.");
+
+            ImGui::Separator();
 
             const auto trajectory_formats = [](bool publish)
             {
@@ -3063,6 +3357,8 @@ void display()
             }
 #endif
 
+            ImGui::Separator();
+
             ImGui::EndMenu();
         }
 
@@ -3084,10 +3380,20 @@ void display()
                 ImGui::EndTooltip();
             }
 
+            ImGui::MenuItem("Instrument offset", nullptr, &is_instrument_offset_gui, !is_loop_closure_gui && (sessions.size() >= 2));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(
+                    "Fixed pose of one instrument (e.g. camera session) relative to another (e.g. lidar session)\n"
+                    "on the same rig, from their trajectories once both are registered. Needs 2 sessions.");
+
             if (ImGui::MenuItem("Optimize GRAPH", nullptr, false, projectWorkAvailable()))
                 optimizeProjectFromGui();
+
             ImGui::MenuItem(
-                "Manual Loop Closure", "Ctrl+M", &is_loop_closure_gui, (number_visible_sessions == 1 || number_visible_sessions == 2));
+                "Manual Loop Closure",
+                SHORTCUT_CTRL "+M",
+                &is_loop_closure_gui,
+                (number_visible_sessions == 1 || number_visible_sessions == 2));
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Manually connect overlapping scan sections");
 
@@ -3171,9 +3477,7 @@ void display()
                     point_size = 10;
 
                 if (tmp != point_size)
-                    for (auto& session : sessions)
-                        for (auto& point_cloud : session.point_clouds_container.point_clouds)
-                            point_cloud.point_size = point_size;
+                    applyPointSizeToSessions();
 
                 ImGui::Separator();
             }
@@ -3311,7 +3615,7 @@ void display()
                 }
             }
             session_marked_for_removal.clear();
-            refreshProjectSessions();
+            refreshProjectSessions(true);
             markProjectChanged();
 
             ImGui::CloseCurrentPopup();
@@ -3329,6 +3633,9 @@ void display()
 
     if (is_ndt_gui)
         ndt_gui();
+
+    if (is_instrument_offset_gui)
+        instrument_offset_gui();
 
     if (!prev_is_loop_closure_gui && is_loop_closure_gui)
     {
@@ -3387,8 +3694,8 @@ void mouse(int glut_button, int state, int x, int y)
         if ((glut_button == GLUT_MIDDLE_BUTTON || glut_button == GLUT_RIGHT_BUTTON) && state == GLUT_DOWN && (io.KeyCtrl || io.KeyShift) &&
             !manipulate_active_edge)
         {
-            // if (s_loop_closure_gui)
-            if ((sessions.size() > 0) && (number_visible_sessions > 0) && update_rotation_center
+            // Loop closure picking, keys as in step 2: Shift picks the source scan, Ctrl the target
+            if ((sessions.size() > 0) && (number_visible_sessions > 0) && is_loop_closure_gui
 #ifdef HDMAPPING_GUI_BRIDGE
                 && !guiState->Reserved()
 #endif
@@ -3403,7 +3710,7 @@ void mouse(int glut_button, int state, int x, int y)
                     number_visible_sessions,
                     index_loop_closure_source,
                     index_loop_closure_target,
-                    io.KeyShift,
+                    io.KeyCtrl,
                     time_stamp_offset);
             }
             else if (io.KeyCtrl)
@@ -3453,8 +3760,10 @@ int main(int argc, char* argv[])
             std::cout << winTitle << "\n\n"
                       << "USAGE:\n"
                       << std::filesystem::path(argv[0]).stem().string()
-                      << " [--mjp <project.mjp>] [--mjs <session.mjs> ...] [<input_file> ...] /?\n\n"
+                      << " [--downsample <m>] [--mjp <project.mjp>] [--mjs <session.mjs> ...] [<input_file> ...] /?\n\n"
                       << "where\n"
+                      << "   --downsample <m>     Bucket size [m] for downsampling during load; 0 loads full density\n"
+                      << "                        (default: Settings > Downsample during load, " << bucket_x << " m)\n"
                       << "   --mjp <project.mjp>  Mandeye JSON Project file to open\n"
                       << "   --mjs <file> [...]   Session file(s) (*.mjs, *.json) to add to the project and load\n"
                       << "   <input_file>         *.mjp opens a project, *.mjs / *.json adds a session\n"
@@ -3475,6 +3784,36 @@ int main(int argc, char* argv[])
             if (arg == "--mjp" || arg == "--mjs")
             {
                 current_flag = arg;
+                continue;
+            }
+            if (arg == "--downsample")
+            {
+                current_flag.clear();
+                double bucket = -1.0;
+                if (i + 1 < argc)
+                {
+                    try
+                    {
+                        size_t used = 0;
+                        const std::string value(argv[i + 1]);
+                        bucket = std::stod(value, &used);
+                        if (used != value.size())
+                            bucket = -1.0;
+                    } catch (const std::exception&)
+                    {
+                        bucket = -1.0;
+                    }
+                }
+                if (bucket < 0.0)
+                {
+                    std::cerr << "--downsample needs a bucket size in metres (0 = no downsampling), keeping the current setting"
+                              << std::endl;
+                    continue;
+                }
+                i++;
+                is_decimate = bucket > 0.0;
+                if (is_decimate)
+                    bucket_x = bucket_y = bucket_z = bucket;
                 continue;
             }
             if (arg.rfind("--", 0) == 0)
@@ -3508,6 +3847,11 @@ int main(int argc, char* argv[])
         }
         if (!session_files.empty())
             setLocationHintFromFile(session_files.back());
+
+        if (is_decimate)
+            std::cout << "Downsample during load: bucket " << bucket_x << " x " << bucket_y << " x " << bucket_z << " m" << std::endl;
+        else
+            std::cout << "Downsample during load: off" << std::endl;
 
         bool added = false;
         for (const auto& session_file : session_files)

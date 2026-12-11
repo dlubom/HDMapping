@@ -106,6 +106,12 @@ namespace
         require(p.threshold_nr_poses > 0, "threshold_nr_poses");
         require(p.threshold_initial_points >= 0, "threshold_initial_points");
         require(p.nr_iter > 0, "nr_iter");
+        require(
+            Eigen::Quaterniond(p.imu_offset_qw, p.imu_offset_qx, p.imu_offset_qy, p.imu_offset_qz).norm() >= 1e-9, "IMU offset quaternion");
+        require(p.stationary_mode == "off" || parse_stationary_mode(p.stationary_mode) != StationaryMode::Off, "stationary_mode");
+        require(p.stationary_rest_min_t > 0, "stationary_rest_min_t");
+        require(p.stationary_rest_th_acc > 0, "stationary_rest_th_acc");
+        require(p.stationary_min_duration >= 0, "stationary_min_duration");
         require(p.num_constistency_iter >= 0, "num_constistency_iter");
         require(p.calibration_validation_points >= 0, "calibration_validation_points");
         require(p.min_counter_concatenated_trajectory_nodes >= 0, "min_counter_concatenated_trajectory_nodes");

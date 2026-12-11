@@ -22,6 +22,8 @@
 
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
 
+#include "output_folders.h"
+
 #include <Core/ndt.h>
 #include <Core/structures.h>
 #include <Core/transformations.h>
@@ -49,6 +51,7 @@ inline std::string get_software_version()
 }
 
 struct RawCloudLoader; // raw_cloud_loader.h: raw point clouds loaded per file during step 1
+struct LoadProgress; // recording_source.h: progress of load_data
 class RunReport;
 class PointsGlobalSpill; // points_global_spill.h: step 2's map buffer kept in a file
 
@@ -64,6 +67,25 @@ struct OdometryControl
             progress(stage, current, total);
     }
 };
+
+//! A stretch at rest found by the IMU rest detection in compute_step_1.
+struct StationarySegment
+{
+    double t_start = 0.0; //!< LiDAR-clock time [s]
+    double t_end = 0.0; //!< LiDAR-clock time [s]
+    std::vector<int> worker_indices; //!< its nodes in worker_data; empty when the stretch was too short to handle
+};
+
+//! What compute_step_1 does with a long enough stretch at rest (LidarOdometryParams::stationary_mode).
+enum class StationaryMode
+{
+    Off, //!< "off": no rest detection
+    Merge, //!< "merge": one node with one fixed pose, no odometry, added to the map once
+    SkipMapUpdate, //!< "skip_map_update": ordinary chunks with odometry, kept out of the map
+};
+
+//! Parses "off", "merge" or "skip_map_update"; anything else is Off.
+StationaryMode parse_stationary_mode(const std::string& mode);
 
 struct LidarOdometryParams
 {
@@ -88,17 +110,29 @@ struct LidarOdometryParams
     std::shared_ptr<RawCloudLoader> raw_cloud_loader;
     PointsGlobalSpill* points_global_spill = nullptr;
     std::shared_ptr<RunReport> run_report; // runtime accounting, never a processing parameter
+    std::shared_ptr<LoadProgress> load_progress; // optional: load_data publishes its progress here for a GUI
 
     // Optional GUI observer, called by the producer only at safe trajectory boundaries.
     std::function<void(const std::vector<WorkerData>&, bool)> publish_trajectory;
     std::function<void(const Eigen::Vector3d&)> publish_processing_head; // completed worker, never the predicted tail
 
     // filter points
+    bool skip_first_file = true; // drop the first LAZ file's points during load (IMU data is kept)
     double filter_threshold_xy_inner = 0.3; // filtering points during load
     double filter_threshold_xy_outer = 70.0; // filtering points during load
     double decimation = 0.01; // filtering points during load
     double threshould_output_filter = 0.5; // for export --> all points xyz.norm() < threshould_output_filter will be removed
     int min_counter_concatenated_trajectory_nodes = 10; // for export
+
+    // IMU: > 0 averages the IMU samples to this rate [Hz] during load (one trajectory node per sample), e.g. 207 for
+    // the 1451 Hz Murata IMU; <= 0 uses every sample
+    double imu_target_rate_hz = -1.0;
+    // IMU: rotation from the IMU frame to the lidar frame applied to the IMU readings during load (v_lidar = q * v_imu),
+    // e.g. w = z = 0.7071 for an IMU turned +90 deg about z; identity (w = 1) leaves them unchanged
+    double imu_offset_qw = 1.0;
+    double imu_offset_qx = 0.0;
+    double imu_offset_qy = 0.0;
+    double imu_offset_qz = 0.0;
 
     // AHRS type selection: false = Fusion (Madgwick, default), true = VQF
     bool use_vqf = false;
@@ -128,6 +162,15 @@ struct LidarOdometryParams
     double vqf_restThGyr = 2.0; // gyro threshold for rest detection [°/s]
     double vqf_restThAcc = 0.5; // acc threshold for rest detection [m/s²]
 
+    // Stationary segments: rest detection from the accelerometer (its own VQF, independent of the AHRS above). A stretch at
+    // rest of at least stationary_min_duration is handled as stationary_mode says: "off", "merge" or "skip_map_update"
+    // (see StationaryMode).
+    std::string stationary_mode = "off";
+    double stationary_rest_min_t = 1.5; // time the IMU must be still before rest is detected [s]
+    double stationary_rest_th_acc = 0.5; // acc threshold for rest detection [m/s²]
+    double stationary_min_duration = 10.0; // shortest stretch at rest that is handled [s]
+    std::vector<StationarySegment> stationary_segments; // detected by the last compute_step_1
+
     // VQF magnetometer (only used when vqf_useMagnetometer is true)
     bool vqf_useMagnetometer = false; // use 9D mode (with magnetometer) instead of 6D
     double vqf_tauMag = 9.0; // magnetometer time constant [s]
@@ -148,6 +191,9 @@ struct LidarOdometryParams
     // No usable IMU: predict each window's rotation and translation from the
     // previous window (constant velocity) instead of from the IMU orientation.
     bool lidar_only_odometry = false;
+    // true: overwrite each window's point timestamps with evenly spaced times between its first and last node, in point
+    // order; false: keep the lidar's own timestamps (better when its point rate is uneven, e.g. Hesai no-return sectors)
+    bool use_uniform_point_timestamps = true;
     int nr_iter = 100;
     NDT::GridParameters in_out_params_indoor;
     NDT::GridParameters in_out_params_outdoor;
@@ -161,6 +207,8 @@ struct LidarOdometryParams
     // lidar odometry debug info
     bool save_calibration_validation = false;
     int calibration_validation_points = 1000000;
+    //! Save the points of every 100th worker as temp_point_cloud_<n>.laz in working_directory_preview
+    bool save_preview_point_clouds = false;
 
     // consistency
     int num_constistency_iter = 10;
@@ -209,7 +257,9 @@ struct LidarOdometryParams
     // paths
     std::string current_output_dir = "";
     std::string working_directory_preview = "";
-    std::string working_directory_cache = "";
+    std::string working_directory_cache = ""; // the per-run cache folder, set by load_data
+    //! Cache location picked in the GUI; deliberately not a TOML parameter (HD_MAPPING_CACHE_DIR is the persistent one)
+    std::optional<CacheChoice> session_cache_choice;
 
     // other
     Eigen::Affine3d m_g = Eigen::Affine3d::Identity();
@@ -362,6 +412,21 @@ void update_rgd_spherical_coordinates(
 std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> load_imu(
     const std::string& imu_file, int imuToUse, bool validate = false, std::stop_token stop = {});
 
+//! Averages IMU samples over consecutive time bins of 1 / target_rate_hz seconds, counted from the first sample.
+//! Each non-empty bin becomes one sample with the mean angular velocity and acceleration, stamped with the timestamps
+//! (both clocks) of the bin's last sample, as step 1 applies a reading over the interval that ends at its timestamp.
+//! @param imu - samples sorted by timestamp, as returned by @ref load_imu
+//! @param target_rate_hz - output rate [Hz]; <= 0 returns @p imu unchanged
+//! @return averaged samples, sorted by timestamp
+std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> average_imu_to_rate(
+    const std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>>& imu, double target_rate_hz);
+
+//! Rotates every IMU reading (angular velocity and acceleration) into another frame: v_lidar = imu_to_lidar * v_imu.
+//! @param imu - samples, rotated in place; timestamps are unchanged
+//! @param imu_to_lidar - rotation from the IMU frame to the lidar frame; normalized before use, must not be zero
+void rotate_imu(
+    std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>>& imu, const Eigen::Quaterniond& imu_to_lidar);
+
 //! This function load point cloud from LAS/LAZ file.
 //! Optionally it can apply extrinsic calibration to each point.
 //! The calibration is stored in a map, where key is laser scanner id.
@@ -395,6 +460,26 @@ struct LidarGap
 //! @param min_gap_s - smallest gap to report, in seconds
 //! @return gaps longer than min_gap_s between consecutive points, in time order
 std::vector<LidarGap> find_lidar_gaps(const std::vector<Point3Di>& points, double min_gap_s);
+
+//! A node of compute_step_1: the poses [begin, end) of the trajectory.
+struct NodeRange
+{
+    size_t begin = 0;
+    size_t end = 0;
+    int segment = -1; //!< index of the stretch at rest this node belongs to, -1 for an ordinary chunk
+};
+
+//! Splits a trajectory into nodes of chunk_size poses (a remainder shorter than chunk_size is dropped). A stretch at
+//! rest is handled if it lasts at least min_duration_s after the first pose and at least two chunks lie entirely
+//! inside it: those chunks become one node when merge is set, and stay chunks marked with the stretch otherwise.
+//! @param pose_times - pose timestamps [s], ascending
+//! @param rest_segments - [start, end] times [s] at rest, ascending and not overlapping
+std::vector<NodeRange> plan_nodes(
+    const std::vector<double>& pose_times,
+    size_t chunk_size,
+    const std::vector<std::pair<double, double>>& rest_segments,
+    double min_duration_s,
+    bool merge);
 
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 

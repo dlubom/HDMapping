@@ -1,5 +1,6 @@
 #include "project_io.h"
 
+#include <HDMapping/BuildInfo.h>
 #include <HDMapping/SessionPaths.h>
 
 #include <algorithm>
@@ -24,6 +25,8 @@ nlohmann::json ProjectSettingsJson(const ProjectSettings& settings)
     nlohmann::json jloop_closure_edges;
     for (const auto& edge : settings.edges)
     {
+        if (!edge.is_valid)
+            continue;
         nlohmann::json jloop_closure_edge{
             { "px", edge.relative_pose_tb.px },
             { "py", edge.relative_pose_tb.py },
@@ -51,6 +54,7 @@ nlohmann::json ProjectSettingsJson(const ProjectSettings& settings)
         jloop_closure_edges.push_back(jloop_closure_edge);
     }
     jj["loop_closure_edges"] = jloop_closure_edges;
+    jj["build_info"] = buildInfoJson();
 
     return jj;
 }
@@ -124,7 +128,13 @@ void WriteProjectSettings(const fs::path& path, const ProjectSettings& settings)
 {
     std::ofstream stream(path, std::ios::binary);
     stream.exceptions(std::ios::failbit | std::ios::badbit);
-    stream << ProjectSettingsJson(settings).dump(2);
+    auto project = ProjectSettingsJson(settings);
+    for (auto& session : project.at("session_file_names"))
+    {
+        auto& name = session.at("session_file_name").get_ref<std::string&>();
+        name = sessionPathText(sessionPathRelativeTo(sessionPathFromText(name), path));
+    }
+    stream << project.dump(2);
     stream.close();
 }
 

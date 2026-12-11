@@ -381,6 +381,8 @@ bool PoseGraphLoopClosure::graph_slam(
         // GCPs
         for (int i = 0; i < gcps.gpcs.size(); i++)
         {
+            if (!is_linked(gcps.gpcs[i], point_clouds_container))
+                continue;
             Eigen::Vector3d p_s = point_clouds_container.point_clouds[gcps.gpcs[i].index_to_node_inner]
                                       .local_trajectory[gcps.gpcs[i].index_to_node_outer]
                                       .m_pose.translation();
@@ -440,6 +442,8 @@ bool PoseGraphLoopClosure::graph_slam(
         // CPs
         for (int i = 0; i < cps.cps.size(); i++)
         {
+            if (!is_linked(cps.cps[i], point_clouds_container))
+                continue;
             if (!cps.cps[i].is_z_0)
             {
                 Eigen::Vector3d p_s(cps.cps[i].x_source_local, cps.cps[i].y_source_local, cps.cps[i].z_source_local);
@@ -910,6 +914,11 @@ bool PoseGraphLoopClosure::graph_slam(
     std::cout << "Ground control points report" << std::endl;
     for (int i = 0; i < gcps.gpcs.size(); i++)
     {
+        if (!is_linked(gcps.gpcs[i], point_clouds_container))
+        {
+            std::cout << "--" << std::endl << "GCP[" << i << "] name: '" << gcps.gpcs[i].name << "' unlinked, skipped" << std::endl;
+            continue;
+        }
         std::cout << "--" << std::endl;
 
         Eigen::Vector3d p_s = point_clouds_container.point_clouds[gcps.gpcs[i].index_to_node_inner]
@@ -967,6 +976,38 @@ void PoseGraphLoopClosure::FuseTrajectoryWithTUM(PointClouds& point_clouds_conta
         std::cerr << "Could not align session to TUM" << std::endl;
 }
 
+namespace
+{
+    //! Points of the edge's two scans, each extended by its neighbouring scans: source in the local frame of scan
+    //! e.index_to, target in the local frame of scan e.index_from.
+    void edge_source_target(
+        const PointClouds& point_clouds_container,
+        const PoseGraphLoopClosure::Edge& e,
+        int num_edge_extended_before,
+        int num_edge_extended_after,
+        std::vector<Eigen::Vector3d>& source,
+        std::vector<Eigen::Vector3d>& target)
+    {
+        const auto& point_clouds = point_clouds_container.point_clouds;
+        const auto gather = [&](int index_center, std::vector<Eigen::Vector3d>& points)
+        {
+            const Eigen::Affine3d m_center_inv = point_clouds.at(index_center).m_pose.inverse();
+            const int last = static_cast<int>(point_clouds.size()) - 1;
+            const int begin = index_center - std::min(index_center, num_edge_extended_before);
+            const int end = index_center + std::min(last - index_center, num_edge_extended_after);
+            for (int index = begin; index <= end; ++index)
+            {
+                // Preserve the two-step transformation through the global frame.
+                const auto& cloud = point_clouds[index];
+                for (const auto& point : cloud.points_local)
+                    points.push_back(m_center_inv * (cloud.m_pose * point));
+            }
+        };
+        gather(e.index_to, source);
+        gather(e.index_from, target);
+    }
+} // namespace
+
 bool PoseGraphLoopClosure::run_icp(
     PointClouds& point_clouds_container,
     int index_active_edge,
@@ -976,39 +1017,11 @@ bool PoseGraphLoopClosure::run_icp(
     int num_edge_extended_after)
 {
     PairWiseICP icp;
-    const auto& e = edges.at(index_active_edge);
-    auto m_pose = affine_matrix_from_pose_tait_bryan(e.relative_pose_tb);
-    const auto collect = [&](int endpoint)
-    {
-        std::vector<Eigen::Vector3d> points;
-        const int last = static_cast<int>(point_clouds_container.point_clouds.size()) - 1;
-        const int begin = endpoint - std::min(endpoint, num_edge_extended_before);
-        const int end = endpoint + std::min(last - endpoint, num_edge_extended_after);
-        for (int index = begin; index <= end; ++index)
-        {
-            const auto& cloud = point_clouds_container.point_clouds.at(index);
-            for (const auto& point : cloud.points_local)
-                points.push_back(cloud.m_pose * point);
-        }
-        return points;
-    };
-    auto source = collect(e.index_to);
-    auto target = collect(e.index_from);
-
-    Eigen::Affine3d m_src_inv = point_clouds_container.point_clouds[e.index_to].m_pose.inverse();
-
-    for (auto& p : source)
-    {
-        p = m_src_inv * p;
-    }
-
-    Eigen::Affine3d m_trg_inv = point_clouds_container.point_clouds[e.index_from].m_pose.inverse();
-
-    for (auto& p : target)
-    {
-        p = m_trg_inv * p;
-    }
-    ////////////////////////////////
+    const auto& edge = edges.at(index_active_edge);
+    auto m_pose = affine_matrix_from_pose_tait_bryan(edge.relative_pose_tb);
+    std::vector<Eigen::Vector3d> source;
+    std::vector<Eigen::Vector3d> target;
+    edge_source_target(point_clouds_container, edge, num_edge_extended_before, num_edge_extended_after, source, target);
 
     const auto finite = [](const Eigen::Vector3d& point)
     {
@@ -1022,6 +1035,51 @@ bool PoseGraphLoopClosure::run_icp(
         return true;
     }
     return false;
+}
+
+std::pair<TaitBryanPose, IcpResidualStatistics> PoseGraphLoopClosure::compute_icp_uncertainty(
+    const PointClouds& point_clouds_container,
+    int index_active_edge,
+    double search_radius,
+    int num_edge_extended_before,
+    int num_edge_extended_after,
+    bool point_to_plane)
+{
+    const auto m_pose = affine_matrix_from_pose_tait_bryan(edges[index_active_edge].relative_pose_tb);
+    std::vector<Eigen::Vector3d> source;
+    std::vector<Eigen::Vector3d> target;
+    edge_source_target(point_clouds_container, edges[index_active_edge], num_edge_extended_before, num_edge_extended_after, source, target);
+
+    PairWiseICP icp;
+    return point_to_plane ? icp.compute_icp_uncertainty_point_to_plane(source, target, m_pose, search_radius)
+                          : icp.compute_icp_uncertainty(source, target, m_pose, search_radius);
+}
+
+IcpSpread PoseGraphLoopClosure::compute_icp_montecarlo(
+    const PointClouds& point_clouds_container,
+    int index_active_edge,
+    double search_radius,
+    int number_of_iterations,
+    int num_edge_extended_before,
+    int num_edge_extended_after,
+    int number_of_runs,
+    double start_offset_m,
+    double start_offset_rad) const
+{
+    std::vector<Eigen::Vector3d> source;
+    std::vector<Eigen::Vector3d> target;
+    edge_source_target(point_clouds_container, edges[index_active_edge], num_edge_extended_before, num_edge_extended_after, source, target);
+
+    PairWiseICP icp;
+    return icp.compute_icp_montecarlo(
+        source,
+        target,
+        affine_matrix_from_pose_tait_bryan(edges[index_active_edge].relative_pose_tb),
+        search_radius,
+        number_of_iterations,
+        number_of_runs,
+        start_offset_m,
+        start_offset_rad);
 }
 
 std::vector<float> PoseGraphLoopClosure::icp_search_radii(float start_radius)

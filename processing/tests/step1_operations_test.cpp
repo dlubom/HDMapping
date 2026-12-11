@@ -74,6 +74,7 @@ TEST_CASE("The native TOML preset round-trips through the Step 1 parameter contr
     set_lidar_odometry_default_params(loaded);
     REQUIRE(io.LoadParametersFromTomlFile(file, loaded));
     const auto settings = Step1Parameters(defaults);
+    CHECK_FALSE(ApplyStep1Parameters(settings, loaded).has_value());
     CHECK(Step1Parameters(loaded) == settings);
     CHECK(settings.at("nr_iter") == 1000);
     CHECK(settings.at("in_out_params_indoor").at("resolution_X") == 0.1);
@@ -201,6 +202,7 @@ TEST_CASE("Prepared state reloads copied caches, an edited pose and reference da
     REQUIRE(save_vector_data(cache.string(), std::vector{ point }));
     LidarOdometryParams params{};
     params.reference_points.push_back(point);
+    params.stationary_segments = { { 6, 8, { 0 } } };
     auto& bucket = params.buckets_indoor[1234];
     bucket.cov = Eigen::Matrix3d::Identity() * 4;
     bucket.normal_vector = Eigen::Vector3d::UnitY();
@@ -215,6 +217,8 @@ TEST_CASE("Prepared state reloads copied caches, an edited pose and reference da
     worker.raw_imu_data = { { 6, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero() } };
     worker.original_points_cache_file_name = cache;
     worker.intermediate_points_cache_file_name = cache;
+    worker.stationary = true;
+    worker.skip_map_update = true;
     OdometryCapture source(target, workers, params, json::object());
     proc::RunContext context{ scratch.path, {}, {} };
     const auto snapshot = checked(proc::CaptureSnapshot(source, target.revision, scratch.path / "prepared", context));
@@ -223,6 +227,10 @@ TEST_CASE("Prepared state reloads copied caches, an edited pose and reference da
     LidarOdometryParams restored_params{};
     CHECK_FALSE(RestoreOdometry(snapshot, restored, restored_params, context).has_value());
     REQUIRE(restored.size() == 1);
+    CHECK(restored.front().stationary);
+    CHECK(restored.front().skip_map_update);
+    REQUIRE(restored_params.stationary_segments.size() == 1);
+    CHECK(restored_params.stationary_segments.front().worker_indices == std::vector<int>{ 0 });
     CHECK(restored.front().intermediate_trajectory.front().translation().z() == 19.25);
     std::vector<Point3Di> original;
     REQUIRE(load_vector_data(restored.front().original_points_cache_file_name.string(), original));

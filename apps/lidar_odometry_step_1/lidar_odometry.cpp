@@ -1,9 +1,12 @@
 #include "lidar_odometry.h"
+#include "../console_tools/console_progress.h"
 #include "hdmapping_profiler.hpp"
+#include "laz_csv_source.h"
 #include "raw_cloud_loader.h"
 #include "tbb/tbb.h"
 #include <mutex>
 
+#include <Core/imu_rest_detection.h>
 #include <Core/system_info.hpp>
 #include <Fusion.h>
 #include <HDMapping/SessionPaths.h>
@@ -32,6 +35,36 @@ static bool save_cache_data(LidarOdometryParams& params, const std::string& path
             fs::path(path).filename().string().starts_with("session_chunk_") ? "export" : "initial",
             points.size() * (std::is_trivially_copyable_v<Point3Di> ? sizeof(Point3Di) : sizeof(Point3DiDisk)));
     return true;
+}
+
+//! Prints why compute_step_1 stopped and records it in the run report, whose errors the GUI shows. Returns false.
+static bool step_1_failed(const LidarOdometryParams& params, const std::string& reason)
+{
+    std::cerr << reason << std::endl;
+    if (params.run_report)
+        params.run_report->fail(reason);
+    return false;
+}
+
+//! Runs the IMU rest detection over the whole trajectory: the [start, end] LiDAR-clock times [s] at rest.
+static std::vector<std::pair<double, double>> detect_stationary_segments(const Trajectory& trajectory, const LidarOdometryParams& params)
+{
+    if (trajectory.size() < 2)
+        return {};
+    const double t0 = trajectory.begin()->first;
+    const double t1 = trajectory.rbegin()->first;
+    const double avg_dt = t1 > t0 ? (t1 - t0) / static_cast<double>(trajectory.size() - 1) : 1.0 / 200.0;
+
+    ImuRestDetector::Params rest_params;
+    rest_params.rest_min_t = params.stationary_rest_min_t;
+    rest_params.rest_th_acc_m_s2 = params.stationary_rest_th_acc;
+    ImuRestDetector detector(rest_params, avg_dt);
+    for (const auto& [time, pose_tuple] : trajectory)
+    {
+        const RawIMUData& imu = std::get<2>(pose_tuple);
+        detector.update(time, imu.guroscopes, imu.accelerometers);
+    }
+    return detector.finish();
 }
 
 static void release_freed_heap()
@@ -66,9 +99,10 @@ static void write_calibration_validation(const fs::path& wdp, const std::vector<
 static constexpr double kLidarGapWarningS = 0.05;
 
 // Warns about gaps inside each file and between consecutive files (t_first/t_last are 0 for a file without
-// points). The first file is skipped, as its points are never used.
+// points). Files before first_file are skipped, as their points are never used.
 static void report_lidar_gaps(
     const std::vector<std::string>& files,
+    size_t first_file,
     const std::vector<std::vector<LidarGap>>& gaps_in_file,
     const std::vector<double>& t_first,
     const std::vector<double>& t_last)
@@ -84,7 +118,7 @@ static void report_lidar_gaps(
 
     double previous_last = 0.0;
     std::string previous_name;
-    for (size_t i = 1; i < gaps_in_file.size(); i++)
+    for (size_t i = first_file; i < gaps_in_file.size(); i++)
     {
         if (t_first[i] == 0.0 && t_last[i] == 0.0)
             continue;
@@ -138,6 +172,236 @@ void set_lidar_odometry_default_params(LidarOdometryParams& params)
     params.real_time_threshold_seconds = 10;
 }
 
+// The body of load_data shared by every RecordingSource; the caller has set up the run report and the timing scope.
+static bool load_from_source(
+    const std::shared_ptr<RecordingSource>& source,
+    LidarOdometryParams& params,
+    std::vector<std::vector<Point3Di>>& pointsPerFile,
+    Imu& imu_data,
+    InputFileSpans& fileSpans,
+    const OdometryControl& control = {},
+    const fs::path& working_directory_override = {})
+{
+    const bool managed = !working_directory_override.empty();
+    const fs::path working_directory = managed ? working_directory_override : source->workingDirectory();
+    if (control.stop.stop_requested())
+        return false;
+    LoadProgress* progress = params.load_progress.get();
+    if (progress)
+    {
+        progress->imu = 0.0;
+        progress->chunks_done = 0;
+        progress->chunks_total = 0;
+    }
+    // a long read (a compressed bag) logs its progress in per mille, so the console shows it is still going
+    constexpr uint64_t kImuSteps = 1000;
+    ConsoleProgress imu_console("IMU data", kImuSteps);
+    source->loadImu(
+        imu_data,
+        fileSpans.imu,
+        [&](double fraction)
+        {
+            if (progress)
+                progress->imu = fraction;
+            imu_console.update(static_cast<uint64_t>(fraction * kImuSteps));
+        });
+    if (control.stop.stop_requested())
+        return false;
+    if (managed && imu_data.empty())
+        throw std::invalid_argument("Recording contains no usable IMU samples");
+    if (progress)
+        progress->imu = 1.0;
+    std::cout << "IMU samples: " << imu_data.size() << std::endl;
+
+    // Sort once after merging
+    std::sort(
+        imu_data.begin(),
+        imu_data.end(),
+        [](const auto& a, const auto& b)
+        {
+            return std::get<0>(a).first < std::get<0>(b).first;
+        });
+
+    if (params.imu_offset_qw != 1.0 || params.imu_offset_qx != 0.0 || params.imu_offset_qy != 0.0 || params.imu_offset_qz != 0.0)
+    {
+        const Eigen::Quaterniond imu_offset(params.imu_offset_qw, params.imu_offset_qx, params.imu_offset_qy, params.imu_offset_qz);
+        if (imu_offset.norm() < 1e-9)
+        {
+            std::cerr << "imu_offset quaternion (w x y z) is zero, it must describe a rotation\n";
+            return false;
+        }
+        rotate_imu(imu_data, imu_offset);
+        std::cout << "IMU readings rotated by offset quaternion (w x y z): " << params.imu_offset_qw << " " << params.imu_offset_qx << " "
+                  << params.imu_offset_qy << " " << params.imu_offset_qz << "\n";
+    }
+
+    if (params.imu_target_rate_hz > 0.0)
+    {
+        const size_t samples_before = imu_data.size();
+        imu_data = average_imu_to_rate(imu_data, params.imu_target_rate_hz);
+        std::cout << "IMU averaged to " << params.imu_target_rate_hz << " Hz: " << samples_before << " -> " << imu_data.size()
+                  << " samples\n";
+    }
+
+    // The IMU timestamps are already sorted; publishing their span needs no point-cloud reads or extra scan.
+    if (params.run_report && !imu_data.empty())
+        params.run_report->setRecordingSpan(std::get<0>(imu_data.front()).first, std::get<0>(imu_data.back()).first);
+
+    const size_t minSize = source->chunkCount();
+    std::cout << "Loading point clouds (" << minSize << " files)..\n";
+    std::cout << "total   - filter = kept\n-----------------------\n";
+
+    pointsPerFile.resize(minSize);
+    // the first file's points are dropped unless params.skip_first_file is off
+    const size_t firstUsedFile = params.skip_first_file ? 1 : 0;
+
+    std::atomic<size_t> chunks_done{ 0 };
+    const ConsoleProgress chunks_console("Point clouds", minSize);
+    std::mutex progress_mutex;
+    const auto chunk_loaded = [&](size_t i)
+    {
+        std::unique_lock lock(progress_mutex, std::defer_lock);
+        if (control.progress)
+            lock.lock();
+        const size_t done = ++chunks_done;
+        if (progress)
+            progress->chunks_done = done;
+        if (done == minSize || done % 10 == 0)
+            control.report("loading_points", done, minSize);
+        spdlog::info("{} loaded ({})", source->chunkName(i), chunks_console.status(done));
+    };
+
+    // --- Working directories
+
+    fs::path wdp = working_directory / "preview";
+    params.working_directory_preview = wdp.string();
+    const CacheLocation cache =
+        managed ? CacheLocation{ working_directory } : current_cache_location(working_directory, params.session_cache_choice);
+    params.working_directory_cache = new_run_cache_folder(cache, working_directory).string();
+    if (params.run_report && cache.kind != CacheKind::DataFolder)
+        params.run_report->addVolume(cache.base, "cache");
+
+    std::vector<std::string> names(minSize);
+    for (size_t i = 0; i < minSize; ++i)
+        names[i] = source->chunkName(i);
+
+    control.report("loading_points", 0, minSize);
+    PointFilter filter;
+    filter.omit_timestamp_zero = true;
+    filter.xy_inner = params.filter_threshold_xy_inner;
+    filter.xy_outer = params.filter_threshold_xy_outer;
+
+    params.raw_cloud_loader.reset();
+    if (params.lazy_load_raw_clouds)
+    {
+        params.raw_cloud_loader = std::make_shared<RawCloudLoader>();
+        auto& L = *params.raw_cloud_loader;
+        // a reload (the GUI opening another folder) must not keep the previous session's clouds
+        std::vector<std::vector<Point3Di>>(minSize).swap(pointsPerFile);
+        L.source = source;
+        L.filter = filter;
+        L.stamp.assign(minSize, ChunkStamp{});
+        L.t_first.assign(minSize, 0.0);
+        L.t_last.assign(minSize, 0.0);
+        L.n.assign(minSize, 0);
+        L.loaded.assign(minSize, 0);
+        L.done.assign(minSize, 0);
+        std::vector<std::vector<LidarGap>> gaps_in_file(minSize);
+        // a skipped file's cloud is never read: it counts as done
+        chunks_done = std::min(firstUsedFile, minSize);
+        if (progress)
+            progress->chunks_total = minSize;
+        tbb::parallel_for(
+            std::min(firstUsedFile, minSize), // a skipped file's cloud is never used
+            minSize,
+            [&](size_t i)
+            {
+                if (control.stop.stop_requested())
+                    return;
+                auto data = source->loadPoints(i, filter);
+                if (control.stop.stop_requested())
+                    return;
+                chunk_loaded(i);
+                // after the read: a cloud drive may report other metadata once it has downloaded the file
+                L.stamp[i] = source->stamp(i);
+                L.n[i] = data.size();
+                if (!data.empty())
+                {
+                    L.t_first[i] = data.front().timestamp;
+                    L.t_last[i] = data.back().timestamp;
+                }
+                gaps_in_file[i] = find_lidar_gaps(data, kLidarGapWarningS);
+            });
+        if (control.stop.stop_requested())
+            return false;
+        report_lidar_gaps(names, firstUsedFile, gaps_in_file, L.t_first, L.t_last);
+        for (size_t i = 0; i < minSize; ++i)
+            fileSpans.laz.push_back({ names[i], L.t_first[i], L.t_last[i], L.n[i] });
+        if (params.save_calibration_validation && minSize > 0) // as the eager load: the first file, then dropped
+            write_calibration_validation(wdp, source->loadPoints(0, filter), params);
+        size_t totalPoints = 0;
+        for (auto k : L.n)
+            totalPoints += k;
+        if (control.stop.stop_requested())
+            return false;
+        if (managed && totalPoints == 0)
+            throw std::invalid_argument("Recording contains no usable LiDAR points");
+        std::cout << "TOTAL: " << totalPoints << " (lazy: ranges recorded, clouds loaded on demand)\n..loading finished.\n\n";
+        return true;
+    }
+
+    // --- Parallel load of LAZ files
+    std::vector<std::vector<LidarGap>> gaps_in_file(minSize);
+    std::vector<double> t_first(minSize, 0.0);
+    std::vector<double> t_last(minSize, 0.0);
+    if (progress)
+        progress->chunks_total = minSize;
+    tbb::parallel_for(
+        size_t(0),
+        minSize,
+        [&](size_t i)
+        {
+            if (control.stop.stop_requested())
+                return;
+            auto data = source->loadPoints(i, filter);
+            if (control.stop.stop_requested())
+                return;
+            chunk_loaded(i);
+
+            // Optional calibration validation (first file only)
+            if ((i == 0) && params.save_calibration_validation)
+                write_calibration_validation(wdp, data, params);
+
+            if (!data.empty())
+            {
+                t_first[i] = data.front().timestamp;
+                t_last[i] = data.back().timestamp;
+            }
+            gaps_in_file[i] = find_lidar_gaps(data, kLidarGapWarningS);
+
+            // Store results
+            pointsPerFile[i] = std::move(data);
+        });
+    if (control.stop.stop_requested())
+        return false;
+    report_lidar_gaps(names, firstUsedFile, gaps_in_file, t_first, t_last);
+    for (size_t i = 0; i < minSize; ++i)
+        fileSpans.laz.push_back({ names[i], t_first[i], t_last[i], pointsPerFile[i].size() });
+
+    if (params.skip_first_file && pointsPerFile.size() > 0)
+        pointsPerFile.front().clear();
+
+    // --- Summary
+    size_t totalPoints = 0;
+    for (const auto& pp : pointsPerFile)
+        totalPoints += pp.size();
+
+    if (managed && totalPoints == 0)
+        throw std::invalid_argument("Recording contains no usable LiDAR points");
+    std::cout << "TOTAL: " << totalPoints << "\n..loading finished.\n\n";
+    return true;
+}
+
 bool load_data(
     std::vector<std::string>& input_file_names,
     LidarOdometryParams& params,
@@ -147,421 +411,48 @@ bool load_data(
     const OdometryControl& control,
     const fs::path& working_directory_override)
 {
+    InputFileSpans unused;
+    return load_data(input_file_names, params, pointsPerFile, imu_data, debugMsg, unused, control, working_directory_override);
+}
+
+bool load_data(
+    std::vector<std::string>& input_file_names,
+    LidarOdometryParams& params,
+    std::vector<std::vector<Point3Di>>& pointsPerFile,
+    Imu& imu_data,
+    bool debugMsg,
+    InputFileSpans& fileSpans,
+    const OdometryControl& control,
+    const fs::path& working_directory_override)
+{
+    fileSpans = {};
     if (!params.run_report || params.run_report->live().status != "running")
         params.run_report = std::make_shared<RunReport>(
             input_file_names.empty() ? fs::path{} : fs::path(input_file_names.front()).parent_path(), params.points_global_spill_directory);
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Loading);
     HDMAP_ZONE_SCOPE("load_data");
-    const bool validate = !working_directory_override.empty();
-    std::sort(input_file_names.begin(), input_file_names.end());
-    std::vector<std::string> csv_files, laz_files;
-    std::string sn_file;
-    std::string calibrationFile;
-
-    std::cout << "Loading data..\n--------------\n";
-
-    // --- Separate files by type
-    for (const auto& fileName : input_file_names)
-    {
-        std::string ext = fs::path(fileName).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-
-        if (ext == ".csv")
-            csv_files.push_back(fileName);
-        else if (ext == ".json")
-        {
-            std::string stem = fs::path(fileName).filename().stem().string(); // get filename without extension
-
-            // skip files not related to calibration
-            if (!stem.starts_with("status") && !stem.starts_with("cam0") && !stem.starts_with("cam1"))
-                if (calibrationFile.empty())
-                    calibrationFile = fileName;
-                else
-                    std::cout << "Unexpected JSON file found (" << fileName << "). Ignored..\n";
-        }
-        else if ((ext == ".laz") || (ext == ".las"))
-            laz_files.push_back(fileName);
-        else if (ext == ".mjc")
-        {
-            if (calibrationFile.empty())
-                calibrationFile = fileName;
-            else
-                std::cout << "Unexpected calibration file found (" << fileName << "). Ignored.." << std::endl;
-        }
-        else if ((ext == ".sn") && sn_file.empty())
-        {
-            sn_file = fileName;
-            std::cout << "Only using first SN file found\n";
-        }
-    }
-
-    bool has_missing_chunk = false;
-    auto get4index = [](const std::string& path) -> std::string
-    {
-        auto s = fs::path(path).stem().string();
-        return s.size() > 4 ? s.substr(s.size() - 4) : s;
-    };
-
-    for (size_t i = 0; i < laz_files.size(); i++)
-    {
-        std::string lfs = get4index(laz_files[i]);
-
-        bool found = false;
-        for (size_t j = 0; j < csv_files.size(); j++)
-        {
-            std::string cfs = get4index(csv_files[j]);
-            if (lfs.compare(cfs) == 0)
-            {
-                found = true;
-                break;
-            }
-        }
-
-        if (!found)
-        {
-            has_missing_chunk = true;
-            std::cout << "\n!!! there is no CSV file for: " << laz_files[i] << " !!! \n\n";
-        }
-    }
-
-    for (size_t i = 0; i < csv_files.size(); i++)
-    {
-        std::string lfs = get4index(csv_files[i]);
-
-        bool found = false;
-        for (size_t j = 0; j < laz_files.size(); j++)
-        {
-            std::string cfs = get4index(laz_files[j]);
-            if (lfs.compare(cfs) == 0)
-            {
-                found = true;
-                break;
-            }
-        }
-
-        if (!found)
-        {
-            has_missing_chunk = true;
-            std::cout << "\n!!! there is no LAZ file for: " << csv_files[i] << " !!! \n\n";
-        }
-    }
-
-    if (validate && (has_missing_chunk || laz_files.size() != csv_files.size() || laz_files.empty()))
-        throw std::invalid_argument("Recording needs matched LiDAR and IMU file pairs");
     if (control.stop.stop_requested())
         return false;
-
-    if (validate || input_file_names.size() > 2)
-    {
-        std::string working_directory = fs::path(input_file_names.front()).parent_path().string();
-
-        if (laz_files.size() != csv_files.size())
-            std::cout << "!!! file number issue. continuing can lead to incomplete data!!!\n" << std::endl;
-
-        // check if folder exists!
-        if (!fs::exists(working_directory))
-        {
-            std::cerr << "Folder '" << working_directory << "' does not exist.\n";
-            return false;
-        }
-
-        // --- Calibration and IMU setup
-        const auto preloadedCalibration = MLvxCalib::GetCalibrationFromFile(calibrationFile, validate);
-        const std::string imuSnToUse = MLvxCalib::GetImuSnToUse(calibrationFile);
-        const auto idToSn = MLvxCalib::GetIdToSnMapping(sn_file);
-
-        if (!preloadedCalibration.empty())
-        {
-            std::cout << "Loaded calibration for:\n";
-            for (const auto& [sn, _] : preloadedCalibration)
-                std::cout << " -> " << sn << "\n";
-
-            bool hasError = false;
-
-            for (const auto& [id, sn] : idToSn)
-            {
-                if (preloadedCalibration.find(sn) == preloadedCalibration.end())
-                {
-                    std::cerr << "WRONG CALIBRATION FILE! THE SERIAL NUMBER SHOULD BE " << sn << "!!!\n";
-                    hasError = true;
-                }
-            }
-
-            if (!hasError && preloadedCalibration.find(imuSnToUse) == preloadedCalibration.end())
-            {
-                std::cerr << "MISSING CALIBRATION FOR imuSnToUse: " << imuSnToUse << "!!!\n";
-                std::cerr << "Available serial numbers in calibration file are:\n";
-                for (const auto& [snKey, _] : preloadedCalibration)
-                    std::cerr << "  - " << snKey << "\n";
-
-                hasError = true;
-            }
-
-            if (hasError)
-            {
-                if (validate)
-                    throw std::invalid_argument("Invalid calibration or missing sensor serial number");
-                std::cerr << "Press ENTER to exit...\n";
-                std::cin.get();
-                std::exit(EXIT_FAILURE);
-            }
-        }
-        else
-        {
-            std::cout << "There is no calibration file in folder!" << std::endl;
-            std::cout << "IGNORE THIS MESSAGE IF YOU ONLY HAVE 1 LiDAR" << std::endl;
-
-            // example file for 2x LiDAR":
-            /*
-            {
-                "calibration" : {
-                    "47MDL9T0020193" : {
-                        "identity" : "true"
-                    },
-                    "47MDL9S0020300" :
-                        {
-                            "order" : "ROW",
-                            "inverted" : "TRUE",
-                            "data" : [
-                                0.999824, 0.00466397, -0.0181595, -0.00425984,
-                                -0.0181478, -0.00254457, -0.999832, -0.151599,
-                                -0.0047094, 0.999986, -0.00245948, -0.146408,
-                                0, 0, 0, 1
-                            ]
-                        }
-                },
-                                "imuToUse" : "47MDL9T0020193"
-            }*/
-        }
-
-        const int imuNumberToUse = MLvxCalib::GetImuIdToUse(idToSn, imuSnToUse);
-        // --- Load IMU data (still sequential, could parallelize later)
-        std::cout << "loading IMU data from 'imu****.csv' using ID " << imuNumberToUse << " from reference '" << sn_file << "' ..\n";
-
-        std::size_t minSize = std::min(laz_files.size(), csv_files.size());
-        // Each thread loads into its own local vector
-        std::vector<Imu> imuChunks(minSize);
-
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, minSize),
-            [&](const tbb::blocked_range<size_t>& range)
-            {
-                for (size_t i = range.begin(); i < range.end(); ++i)
-                {
-                    if (control.stop.stop_requested())
-                        return;
-                    imuChunks[i] = load_imu(csv_files[i].c_str(), imuNumberToUse, validate, control.stop);
-                }
-            });
-
-        if (control.stop.stop_requested())
-            return false;
-
-        // Merge all chunks sequentially at the end
-        for (auto& chunk : imuChunks)
-            imu_data.insert(imu_data.end(), std::make_move_iterator(chunk.begin()), std::make_move_iterator(chunk.end()));
-
-        // Units with an external IMU (e.g. Murata) leave 'imu****.csv' header-only and log the IMU
-        // into a subfolder, in files not aligned with the LiDAR chunks
-        const fs::path murataImuDir = fs::path(working_directory) / "MURATA_IMU";
-        if (imu_data.empty() && fs::is_directory(murataImuDir))
-        {
-            std::vector<std::string> murataFiles;
-            for (const auto& entry : fs::directory_iterator(murataImuDir))
-            {
-                std::string ext = entry.path().extension().string();
-                std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-                if (entry.is_regular_file() && ext == ".csv" && entry.file_size() > 0)
-                    murataFiles.push_back(entry.path().string());
-            }
-            std::sort(murataFiles.begin(), murataFiles.end());
-            std::cout << "no IMU data in 'imu****.csv', loading " << murataFiles.size() << " file(s) from '" << murataImuDir.string()
-                      << "' ..\n";
-
-            std::vector<Imu> murataChunks(murataFiles.size());
-            tbb::parallel_for(
-                size_t(0),
-                murataFiles.size(),
-                [&](size_t i)
-                {
-                    if (control.stop.stop_requested())
-                        return;
-                    murataChunks[i] = load_imu(murataFiles[i], imuNumberToUse, validate, control.stop);
-                });
-            for (auto& chunk : murataChunks)
-                imu_data.insert(imu_data.end(), std::make_move_iterator(chunk.begin()), std::make_move_iterator(chunk.end()));
-        }
-
-        if (control.stop.stop_requested())
-            return false;
-        if (validate && imu_data.empty())
-            throw std::invalid_argument("Recording contains no usable IMU samples");
-
-        // Sort once after merging
-        std::sort(
-            imu_data.begin(),
-            imu_data.end(),
-            [](const auto& a, const auto& b)
-            {
-                return std::get<0>(a).first < std::get<0>(b).first;
-            });
-
-        // The IMU timestamps are already sorted; publishing their span needs no point-cloud reads or extra scan.
-        if (params.run_report && !imu_data.empty())
-            params.run_report->setRecordingSpan(std::get<0>(imu_data.front()).first, std::get<0>(imu_data.back()).first);
-
-        // --- Precompute calibration once (major optimization)
-        const auto combinedCalibration = MLvxCalib::CombineIntoCalibration(idToSn, preloadedCalibration);
-
-        std::cout << "Loading point clouds (" << minSize << " files)..\n";
-        std::cout << "total   - filter = kept\n-----------------------\n";
-
-        if (debugMsg) // if true this will break parallelism
-        {
-            for (const auto& [id, calib] : combinedCalibration)
-                std::cout << " id : " << id << "\n" << calib.matrix() << "\n";
-        }
-
-        pointsPerFile.resize(minSize);
-
-        // --- Working directories
-
-        const auto workspace = working_directory_override.empty() ? fs::path(working_directory) : working_directory_override;
-        fs::path wdp = workspace / "preview";
-        params.working_directory_preview = wdp.string();
-        fs::path wdp_cache = workspace / "cache";
-        params.working_directory_cache = wdp_cache.string();
-
-        params.raw_cloud_loader.reset();
-        if (params.lazy_load_raw_clouds)
-        {
-            params.raw_cloud_loader = std::make_shared<RawCloudLoader>();
-            auto& L = *params.raw_cloud_loader;
-            // a reload (the GUI opening another folder) must not keep the previous session's clouds
-            std::vector<std::vector<Point3Di>>(minSize).swap(pointsPerFile);
-            const double inner = params.filter_threshold_xy_inner, outer = params.filter_threshold_xy_outer;
-            L.files.assign(laz_files.begin(), laz_files.begin() + minSize);
-            L.file_size.assign(minSize, 0);
-            L.file_time.assign(minSize, fs::file_time_type{});
-            const std::vector<std::string> files = L.files;
-            L.load = [files, inner, outer, combinedCalibration, validate, stop = control.stop](size_t i)
-            {
-                auto data = load_point_cloud(files[i].c_str(), true, inner, outer, combinedCalibration, nullptr, validate, stop);
-                std::sort(
-                    data.begin(),
-                    data.end(),
-                    [](const Point3Di& a, const Point3Di& b)
-                    {
-                        return a.timestamp < b.timestamp;
-                    });
-                return data;
-            };
-            L.t_first.assign(minSize, 0.0);
-            L.t_last.assign(minSize, 0.0);
-            L.n.assign(minSize, 0);
-            L.loaded.assign(minSize, 0);
-            L.done.assign(minSize, 0);
-            std::vector<std::vector<LidarGap>> gaps_in_file(minSize);
-            tbb::parallel_for(
-                size_t(1), // upstream clears the first file's cloud after loading: it is never used
-                minSize,
-                [&](size_t i)
-                {
-                    if (control.stop.stop_requested())
-                        return;
-                    std::error_code ec;
-                    L.file_size[i] = fs::file_size(L.files[i], ec);
-                    L.file_time[i] = fs::last_write_time(L.files[i], ec);
-                    auto data = L.load(i);
-                    L.n[i] = data.size();
-                    if (!data.empty())
-                    {
-                        L.t_first[i] = data.front().timestamp;
-                        L.t_last[i] = data.back().timestamp;
-                    }
-                    gaps_in_file[i] = find_lidar_gaps(data, kLidarGapWarningS);
-                });
-            if (control.stop.stop_requested())
-                return false;
-            report_lidar_gaps(L.files, gaps_in_file, L.t_first, L.t_last);
-            if (params.save_calibration_validation && minSize > 0) // as the eager load: the first file, then dropped
-                write_calibration_validation(wdp, L.load(0), params);
-            size_t totalPoints = 0;
-            for (auto k : L.n)
-                totalPoints += k;
-            if (validate && totalPoints == 0)
-                throw std::invalid_argument("Recording contains no usable LiDAR points");
-            std::cout << "TOTAL: " << totalPoints << " (lazy: ranges recorded, clouds loaded on demand)\n..loading finished.\n\n";
-            return true;
-        }
-
-        // --- Parallel load of LAZ files
-        std::vector<std::vector<LidarGap>> gaps_in_file(minSize);
-        std::vector<double> t_first(minSize, 0.0);
-        std::vector<double> t_last(minSize, 0.0);
-        tbb::parallel_for(
-            size_t(0),
-            minSize,
-            [&](size_t i)
-            {
-                if (control.stop.stop_requested())
-                    return;
-                const std::string& fn = laz_files[i];
-
-                auto data = load_point_cloud(
-                    fn.c_str(),
-                    true,
-                    params.filter_threshold_xy_inner,
-                    params.filter_threshold_xy_outer,
-                    combinedCalibration,
-                    nullptr,
-                    validate,
-                    control.stop);
-
-                std::sort(
-                    data.begin(),
-                    data.end(),
-                    [](const Point3Di& a, const Point3Di& b)
-                    {
-                        return a.timestamp < b.timestamp;
-                    });
-
-                // Optional calibration validation (first file only)
-                if ((i == 0) && params.save_calibration_validation)
-                    write_calibration_validation(wdp, data, params);
-
-                if (!data.empty())
-                {
-                    t_first[i] = data.front().timestamp;
-                    t_last[i] = data.back().timestamp;
-                }
-                gaps_in_file[i] = find_lidar_gaps(data, kLidarGapWarningS);
-
-                // Store results
-                pointsPerFile[i] = std::move(data);
-            });
-        if (control.stop.stop_requested())
-            return false;
-        report_lidar_gaps(laz_files, gaps_in_file, t_first, t_last);
-
-        if (pointsPerFile.size() > 0)
-            pointsPerFile.front().clear();
-
-        // --- Summary
-        size_t totalPoints = 0;
-        for (const auto& pp : pointsPerFile)
-            totalPoints += pp.size();
-
-        if (validate && totalPoints == 0)
-            throw std::invalid_argument("Recording contains no usable LiDAR points");
-        std::cout << "TOTAL: " << totalPoints << "\n..loading finished.\n\n";
-        return true;
-    }
-    else
-    {
-        std::cout << "Not enough files to continue: " << input_file_names.size() << std::endl;
+    const bool managed = !working_directory_override.empty();
+    std::shared_ptr<RecordingSource> source = LazCsvSource::open(input_file_names, debugMsg, managed, control.stop);
+    if (!source)
         return false;
-    }
+    return load_from_source(source, params, pointsPerFile, imu_data, fileSpans, control, working_directory_override);
+}
+
+bool load_data(
+    const std::shared_ptr<RecordingSource>& source,
+    LidarOdometryParams& params,
+    std::vector<std::vector<Point3Di>>& pointsPerFile,
+    Imu& imu_data,
+    InputFileSpans& fileSpans)
+{
+    fileSpans = {};
+    if (!params.run_report || params.run_report->live().status != "running")
+        params.run_report = std::make_shared<RunReport>(source->workingDirectory(), params.points_global_spill_directory);
+    RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Loading);
+    HDMAP_ZONE_SCOPE("load_data");
+    return load_from_source(source, params, pointsPerFile, imu_data, fileSpans);
 }
 
 void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryParams& params, bool debugMsg, const OdometryControl& control)
@@ -753,14 +644,11 @@ bool compute_step_1(
     params.initial_points.reserve(params.threshold_initial_points);
 
     auto& ppf = pointsPerFile;
-    RawCloudLoader* loader = params.raw_cloud_loader.get();
+    const auto& loader = params.raw_cloud_loader; // null unless lazy_load_raw_clouds
     if (loader)
     {
         if (ppf.size() != loader->n.size())
-        {
-            std::cerr << "lazy_load_raw_clouds: the cloud vector does not belong to the last load_data\n";
-            return false;
-        }
+            return step_1_failed(params, "lazy_load_raw_clouds: the cloud vector does not belong to the last load_data");
         // the flags describe THIS vector: a re-run reads every file again, and a file counts as loaded only if it is
         for (size_t i = 0; i < ppf.size(); i++)
         {
@@ -770,8 +658,10 @@ bool compute_step_1(
     }
     for (size_t fi = 0; fi < pointsPerFile.size(); fi++)
     {
-        if (control.stop.stop_requested() || !lazy_ensure(loader, ppf, fi))
+        if (control.stop.stop_requested())
             return false;
+        if (loader && !loader->ensure(ppf, fi, control.stop))
+            return control.stop.stop_requested() ? false : step_1_failed(params, loader->error);
         const auto& pp = pointsPerFile[fi];
         // number_of_points += pp.size();
         for (const auto& p : pp)
@@ -813,18 +703,37 @@ bool compute_step_1(
     std::cout << "number of poses: " << poses.size() << std::endl;
 
     if (poses.empty())
-    {
-        std::cerr << "Loading poses went wrong! Could not load poses!" << std::endl;
-        return false;
-    }
+        return step_1_failed(
+            params,
+            "No trajectory poses after the initial points: the IMU data is missing or ends before the LiDAR data (" +
+                std::to_string(trajectory.size()) + " IMU poses in total)");
 
     const int threshold = params.threshold_nr_poses;
-    if (threshold <= 0 || poses.size() < static_cast<size_t>(threshold))
+    if (threshold <= 0)
+        return step_1_failed(params, "Odometry window size must be positive");
+
+    // the nodes: chunks of `threshold` poses; a long enough stretch at rest is one node ("merge") or chunks kept out of
+    // the map ("skip_map_update")
+    const StationaryMode stationary_mode = parse_stationary_mode(params.stationary_mode);
+    if (stationary_mode == StationaryMode::Off && params.stationary_mode != "off")
+        spdlog::warn("unknown stationary_mode '{}', using 'off'", params.stationary_mode);
+    std::vector<std::pair<double, double>> rest_segments;
+    params.stationary_segments.clear();
+    if (stationary_mode != StationaryMode::Off)
     {
-        std::cerr << "Too few poses to prepare an odometry window" << std::endl;
-        return false;
+        rest_segments = detect_stationary_segments(trajectory, params);
+        for (const auto& [t_start, t_end] : rest_segments)
+            params.stationary_segments.push_back({ t_start, t_end, {} });
     }
-    const size_t n_iter = poses.size() / static_cast<size_t>(threshold);
+    std::vector<double> pose_times;
+    pose_times.reserve(timestamps.size());
+    for (const auto& t : timestamps)
+        pose_times.push_back(t.first);
+    const std::vector<NodeRange> nodes =
+        plan_nodes(pose_times, threshold, rest_segments, params.stationary_min_duration, stationary_mode == StationaryMode::Merge);
+    pose_times = {};
+
+    const size_t n_iter = nodes.size();
     worker_data.clear();
     worker_data.reserve(n_iter);
 
@@ -833,7 +742,7 @@ bool compute_step_1(
     if (!fs::exists(wdp_cache))
     {
         std::cout << "Creating folder: " << wdp_cache << "\n";
-        fs::create_directory(wdp_cache);
+        fs::create_directories(wdp_cache); // with a cache location that does not exist yet
     }
 
     for (size_t i = 0; i < n_iter; i++)
@@ -845,20 +754,25 @@ bool compute_step_1(
         if (i % 50 == 0)
             std::cout << "\rrunning iterations: " << i + 1 << "/" << n_iter << std::endl << std::flush;
 
-        WorkerData& wd = worker_data.emplace_back(); // construct in-place
-        wd.intermediate_trajectory.reserve(threshold);
-        wd.intermediate_trajectory_motion_model.reserve(threshold);
-        wd.intermediate_trajectory_timestamps.reserve(threshold);
-        wd.imu_om_fi_ka.reserve(threshold);
-        wd.raw_imu_data.reserve(threshold);
+        const size_t start_idx = nodes[i].begin;
+        const size_t end_idx = nodes[i].end;
+        const size_t node_size = end_idx - start_idx;
 
-        const size_t start_idx = i * threshold;
-        const size_t end_idx = (i + 1) * threshold;
+        WorkerData& wd = worker_data.emplace_back(); // construct in-place
+        wd.intermediate_trajectory.reserve(node_size);
+        wd.intermediate_trajectory_motion_model.reserve(node_size);
+        wd.intermediate_trajectory_timestamps.reserve(node_size);
+        wd.imu_om_fi_ka.reserve(node_size);
+        wd.raw_imu_data.reserve(node_size);
+        // a merged stretch at rest: every pose is the first one, so the node stays rigid when the trajectory is propagated
+        wd.stationary = nodes[i].segment >= 0 && stationary_mode == StationaryMode::Merge;
+        wd.skip_map_update = nodes[i].segment >= 0 && stationary_mode == StationaryMode::SkipMapUpdate;
 
         for (size_t idx = start_idx; idx < end_idx; idx++)
         {
-            wd.intermediate_trajectory.emplace_back(poses[idx]);
-            wd.intermediate_trajectory_motion_model.emplace_back(poses[idx]);
+            const Eigen::Affine3d& pose = wd.stationary ? poses[start_idx] : poses[idx];
+            wd.intermediate_trajectory.emplace_back(pose);
+            wd.intermediate_trajectory_motion_model.emplace_back(pose);
             wd.intermediate_trajectory_timestamps.emplace_back(timestamps[idx]);
 
             const TaitBryanPose tb = pose_tait_bryan_from_affine_matrix(poses[idx]);
@@ -880,11 +794,11 @@ bool compute_step_1(
                 if (L.n[index] == 0)
                     continue;
                 if (L.t_last[index] < t0) // every later chunk starts later still: never read again
-                    lazy_release(loader, ppf, index);
+                    L.release(ppf, index);
                 else if (L.t_first[index] < t1) // may hold points in [t0, t1): load; the search below decides
                 {
-                    if (!lazy_ensure(loader, ppf, index))
-                        return false;
+                    if (!L.ensure(ppf, index, control.stop))
+                        return control.stop.stop_requested() ? false : step_1_failed(params, L.error);
                 }
             }
         }
@@ -913,7 +827,7 @@ bool compute_step_1(
         }
 
         // correct points timestamps
-        if (!points.empty() && wd.intermediate_trajectory_timestamps.size() > 2)
+        if (params.use_uniform_point_timestamps && !points.empty() && wd.intermediate_trajectory_timestamps.size() > 2)
         {
             double ts_begin = wd.intermediate_trajectory_timestamps[0].first;
             double ts_step = (wd.intermediate_trajectory_timestamps[wd.intermediate_trajectory_timestamps.size() - 1].first -
@@ -959,6 +873,9 @@ bool compute_step_1(
             worker_data.pop_back();
         else
         {
+            if (nodes[i].segment >= 0)
+                params.stationary_segments[nodes[i].segment].worker_indices.push_back(static_cast<int>(worker_data.size()) - 1);
+
             std::vector<Point3Di> intermediate_points;
 
             if (params.decimation > 0.0 && points.size() > 1000)
@@ -1003,11 +920,33 @@ bool compute_step_1(
     std::cout << "\rrunning iterations: " << n_iter << " (done)" << std::flush;
     std::cout << std::endl;
 
-    if (worker_data.empty())
+    for (const StationarySegment& segment : params.stationary_segments)
     {
-        std::cerr << "No odometry window has enough time-aligned LiDAR points" << std::endl;
-        return false;
+        const double duration = segment.t_end - segment.t_start;
+        if (segment.worker_indices.empty())
+            spdlog::info("stationary segment {:.3f} - {:.3f} ({:.1f} s): not handled", segment.t_start, segment.t_end, duration);
+        else if (stationary_mode == StationaryMode::Merge)
+            spdlog::info(
+                "stationary segment {:.3f} - {:.3f} ({:.1f} s): merged into node {} ({} poses)",
+                segment.t_start,
+                segment.t_end,
+                duration,
+                segment.worker_indices.front(),
+                worker_data[segment.worker_indices.front()].intermediate_trajectory.size());
+        else
+            spdlog::info(
+                "stationary segment {:.3f} - {:.3f} ({:.1f} s): nodes {} - {} kept out of the map",
+                segment.t_start,
+                segment.t_end,
+                duration,
+                segment.worker_indices.front(),
+                segment.worker_indices.back());
     }
+
+    if (control.stop.stop_requested())
+        return false;
+    if (worker_data.empty())
+        return step_1_failed(params, "No odometry window has enough time-aligned LiDAR points");
     control.report("prepare", n_iter, n_iter);
     if (params.run_report)
         params.run_report->cachePrepared();
@@ -1063,10 +1002,48 @@ static bool write_result_files(
 
     std::vector<Point3Di> original_points_to_save;
     int original_points_to_save_counter = 0;
+    std::vector<int> scan_of_worker(worker_data.size(), -1); // the scan_lio_N each node went into
+
+    // closes the scan being collected: its points go to a cache file, its trajectory to worker_data_concatenated
+    const auto flush_scan = [&]() -> bool
+    {
+        std::filesystem::path path = params.working_directory_cache;
+        // path /= "cache";
+        std::string fn = "session_chunk_" + std::to_string(original_points_to_save_counter) + ".cache";
+        path /= fn;
+        wd.original_points_to_save_cache_file_name = path;
+
+        std::cout << "original_points_to_save_cache_file_name " << path.string() << std::endl;
+
+        if (!save_cache_data(params, wd.original_points_to_save_cache_file_name.string(), original_points_to_save))
+        {
+            std::cout << "problem with save_vector_data for file '" << wd.original_points_to_save_cache_file_name.string() << "'"
+                      << std::endl;
+            std::cout << __FILE__ << " " << __LINE__ << std::endl;
+            return false;
+        }
+
+        original_points_to_save_counter++;
+
+        worker_data_concatenated.push_back(wd);
+        wd.intermediate_trajectory.clear();
+        wd.intermediate_trajectory_timestamps.clear();
+        original_points_to_save.clear();
+        wd.imu_om_fi_ka.clear();
+
+        counter = 0;
+        pose_offset = 0;
+        return true;
+    };
+
     for (int i = 0; i < worker_data.size(); i++)
     {
         if (control.stop.stop_requested())
             return false;
+        // a stretch at rest is a scan of its own, so steps 2 and 3 move it as one rigid body
+        if (worker_data[i].stationary && counter > 0 && !flush_scan())
+            return false;
+
         std::vector<Point3Di> original_points; // = worker_data[i].load_points(worker_data[i].original_points_cache_file_name);
         if (!load_vector_data(worker_data[i].original_points_cache_file_name.string(), original_points))
         {
@@ -1113,60 +1090,14 @@ static bool write_result_files(
         wd.imu_om_fi_ka.insert(std::end(wd.imu_om_fi_ka), std::begin(worker_data[i].imu_om_fi_ka), std::end(worker_data[i].imu_om_fi_ka));
         pose_offset += worker_data[i].intermediate_trajectory.size();
 
+        scan_of_worker[i] = original_points_to_save_counter;
         counter++;
-        if (counter > 50)
-        {
-            std::filesystem::path path = params.working_directory_cache;
-            // path /= "cache";
-            std::string fn = "session_chunk_" + std::to_string(original_points_to_save_counter) + ".cache";
-            path /= fn;
-            wd.original_points_to_save_cache_file_name = path;
-
-            std::cout << "original_points_to_save_cache_file_name " << path.string() << std::endl;
-
-            if (!save_cache_data(params, wd.original_points_to_save_cache_file_name.string(), original_points_to_save))
-            {
-                std::cout << "problem with save_vector_data for file '" << wd.original_points_to_save_cache_file_name.string() << "'"
-                          << std::endl;
-                std::cout << __FILE__ << " " << __LINE__ << std::endl;
-                return false;
-            }
-
-            original_points_to_save_counter++;
-
-            worker_data_concatenated.push_back(wd);
-            wd.intermediate_trajectory.clear();
-            wd.intermediate_trajectory_timestamps.clear();
-            original_points_to_save.clear();
-            wd.imu_om_fi_ka.clear();
-
-            counter = 0;
-            pose_offset = 0;
-        }
-    }
-
-    if (counter > params.min_counter_concatenated_trajectory_nodes)
-    {
-        std::filesystem::path path = params.working_directory_cache;
-        // path /= "cache";
-        std::string fn = "session_chunk_" + std::to_string(original_points_to_save_counter) + ".cache";
-        path /= fn;
-        wd.original_points_to_save_cache_file_name = path;
-
-        std::cout << "original_points_to_save_cache_file_name " << path.string() << std::endl;
-
-        if (!save_cache_data(params, wd.original_points_to_save_cache_file_name.string(), original_points_to_save))
-        {
-            std::cout << "problem with save_vector_data for file '" << wd.original_points_to_save_cache_file_name.string() << "'"
-                      << std::endl;
-            std::cout << __FILE__ << " " << __LINE__ << std::endl;
+        if ((counter > 50 || worker_data[i].stationary) && !flush_scan())
             return false;
-        }
-
-        original_points_to_save_counter++;
-
-        worker_data_concatenated.push_back(wd);
     }
+
+    if (counter > params.min_counter_concatenated_trajectory_nodes && !flush_scan())
+        return false;
 
     fs::path point_sizes_path = outwd / "point_sizes_per_chunk.json";
     nlohmann::json j_point_sizes = point_sizes_per_chunk;
@@ -1181,6 +1112,49 @@ static bool write_result_files(
         out_point_sizes << j_point_sizes.dump(2);
         out_point_sizes.close();
         success = static_cast<bool>(out_point_sizes) && success;
+    }
+
+    if (parse_stationary_mode(params.stationary_mode) != StationaryMode::Off)
+    {
+        nlohmann::json j_stationary;
+        j_stationary["stationary_mode"] = params.stationary_mode;
+        j_stationary["stationary_rest_min_t"] = params.stationary_rest_min_t;
+        j_stationary["stationary_rest_th_acc"] = params.stationary_rest_th_acc;
+        j_stationary["stationary_min_duration"] = params.stationary_min_duration;
+        nlohmann::json j_segments = nlohmann::json::array();
+        for (const StationarySegment& segment : params.stationary_segments)
+        {
+            nlohmann::json j_segment;
+            j_segment["t_start"] = segment.t_start;
+            j_segment["t_end"] = segment.t_end;
+            j_segment["duration"] = segment.t_end - segment.t_start;
+            j_segment["handled"] = !segment.worker_indices.empty();
+            std::vector<int> scan_indices; // the scan_lio_N its nodes went into, ascending
+            for (const int w : segment.worker_indices)
+            {
+                const int scan = w < static_cast<int>(scan_of_worker.size()) ? scan_of_worker[w] : -1;
+                if (scan >= 0 && scan < static_cast<int>(worker_data_concatenated.size()) &&
+                    (scan_indices.empty() || scan_indices.back() != scan))
+                    scan_indices.push_back(scan);
+            }
+            j_segment["scan_indices"] = scan_indices;
+            j_segments.push_back(j_segment);
+        }
+        j_stationary["segments"] = j_segments;
+
+        const fs::path stationary_path = outwd / "stationary_segments.json";
+        std::ofstream out_stationary(stationary_path);
+        if (!out_stationary)
+        {
+            success = false;
+            std::cerr << "Failed to open " << stationary_path << " for writing stationary segments.\n";
+        }
+        else
+        {
+            out_stationary << j_stationary.dump(2);
+            out_stationary.close();
+            success = static_cast<bool>(out_stationary) && success;
+        }
     }
 
     std::vector<Eigen::Affine3d> m_poses;
@@ -1539,6 +1513,7 @@ void remove_cache(const LidarOdometryParams& params)
 std::vector<WorkerData> run_lidar_odometry(const std::string& input_dir, LidarOdometryParams& params)
 {
     HDMAP_ZONE_SCOPE("run_lidar_odometry");
+    check_output_folders(input_dir, params.session_cache_choice); // before anything is loaded
     Session session;
     std::vector<WorkerData> worker_data;
     std::vector<std::string> input_file_names;

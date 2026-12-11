@@ -1,40 +1,56 @@
 #include "raw_cloud_loader.h"
 
-#include <iostream>
-
-bool lazy_ensure(RawCloudLoader* L, std::vector<std::vector<Point3Di>>& ppf, size_t i)
+//! Empty if chunk i still has the stamp recorded by load_data, else what differs.
+static std::string stamp_change(const RawCloudLoader& L, size_t i)
 {
-    if (!L || L->loaded[i] || L->done[i] || L->n[i] == 0)
+    const ChunkStamp now = L.source->stamp(i);
+    if (!now.valid)
+        return "cannot read its size or modification time";
+    if (now.size != L.stamp[i].size)
+        return "size " + std::to_string(L.stamp[i].size) + " -> " + std::to_string(now.size) + " bytes";
+    if (now.time != L.stamp[i].time)
+        return "modification time changed";
+    return {};
+}
+
+bool RawCloudLoader::ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i, std::stop_token stop)
+{
+    if (stop.stop_requested())
+        return false;
+    if (loaded[i] || done[i] || n[i] == 0)
         return true;
-    const auto unchanged = [&]()
+    const auto refuse = [&](const std::string& what, const std::string& why)
     {
-        std::error_code ec;
-        const auto size = fs::file_size(L->files[i], ec);
-        const auto time = fs::last_write_time(L->files[i], ec);
-        return !ec && size == L->file_size[i] && time == L->file_time[i];
+        error = "'" + source->chunkName(i) + "' " + what + " (" + why +
+            "). If the data folder is on a network or cloud drive, copy it to a local disk and try again.";
+        return false;
     };
-    if (!unchanged())
-    {
-        std::cerr << "lazy_load_raw_clouds: '" << L->files[i] << "' changed or vanished since it was first read\n";
+    if (const std::string why = stamp_change(*this, i); !why.empty())
+        return refuse("changed or vanished since it was first read", why);
+    auto points = source->loadPoints(i, filter);
+    if (stop.stop_requested())
         return false;
-    }
-    ppf[i] = L->load(i);
+    ppf[i] = std::move(points);
     // checked again after the read, so a file replaced while it was being opened is refused too
-    if (!unchanged() || ppf[i].size() != L->n[i] || ppf[i].front().timestamp != L->t_first[i] || ppf[i].back().timestamp != L->t_last[i])
+    std::string why = stamp_change(*this, i);
+    if (why.empty() && ppf[i].size() != n[i])
+        why = std::to_string(n[i]) + " -> " + std::to_string(ppf[i].size()) + " points";
+    else if (why.empty() && (ppf[i].front().timestamp != t_first[i] || ppf[i].back().timestamp != t_last[i]))
+        why = "first or last point timestamp differs";
+    if (!why.empty())
     {
-        std::cerr << "lazy_load_raw_clouds: '" << L->files[i] << "' reads differently than when it was first read\n";
         std::vector<Point3Di>().swap(ppf[i]);
-        return false;
+        return refuse("reads differently than when it was first read", why);
     }
-    L->loaded[i] = 1;
+    loaded[i] = 1;
     return true;
 }
 
-void lazy_release(RawCloudLoader* L, std::vector<std::vector<Point3Di>>& ppf, size_t i)
+void RawCloudLoader::release(std::vector<std::vector<Point3Di>>& ppf, size_t i)
 {
-    if (!L || !L->loaded[i])
+    if (!loaded[i])
         return;
     std::vector<Point3Di>().swap(ppf[i]);
-    L->loaded[i] = 0;
-    L->done[i] = 1;
+    loaded[i] = 0;
+    done[i] = 1;
 }

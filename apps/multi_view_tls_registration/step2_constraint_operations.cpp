@@ -419,9 +419,12 @@ namespace HDMapping::Processing
                     selected.edges.push_back(graph.edges[i]);
 
                 for (const auto& cp : session.control_points.cps)
-                    index(cp.index_to_pose, count);
+                    if (!is_unlinked(cp))
+                        index(cp.index_to_pose, count);
                 for (const auto& gcp : session.ground_control_points.gpcs)
                 {
+                    if (is_unlinked(gcp))
+                        continue;
                     const auto scan = index(gcp.index_to_node_inner, count);
                     index(gcp.index_to_node_outer, clouds.point_clouds[scan].local_trajectory.size());
                 }

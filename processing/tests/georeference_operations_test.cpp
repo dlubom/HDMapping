@@ -114,9 +114,23 @@ TEST_CASE("CP and GCP preserve coordinates, weights and sensor height in rigid a
     {
         Fixture fixture;
         auto& session = *fixture.session;
-        const auto points = source == "cp" ? fixture.control : fixture.ground;
+        auto points = source == "cp" ? fixture.control : fixture.ground;
+        auto unlinked = points.front();
+        unlinked["name"] = "unlinked";
+        unlinked["scan_index"] = -1;
+        if (source == "gcp")
+            unlinked["trajectory_index"] = -1;
+        points.push_back(std::move(unlinked));
         REQUIRE_FALSE(EditStep2Georeference(session, { source + ".import", target, empty, { { "points", points } } }));
+        REQUIRE_FALSE(EditStep2Georeference(
+            session,
+            { source + ".update",
+              target,
+              { { "point_index", points.size() - 1 } },
+              { { "point", { { "target_m", { 99.0, 98.0, 97.0 } } } } } }));
         const auto described = source == "cp" ? DescribeControlPoints(session) : DescribeGroundControlPoints(session);
+        CHECK(described.back()["scan_index"] == -1);
+        CHECK(described.back()["target_m"] == json::array({ 99.0, 98.0, 97.0 }));
         CHECK(described[0]["sigma_m"] == points[0]["sigma_m"]);
         CHECK(described[0]["target_m"] == points[0]["target_m"]);
         if (source == "gcp")
@@ -184,6 +198,7 @@ TEST_CASE("Invalid pose and node associations leave the entire import or edit un
     REQUIRE_FALSE(EditStep2Georeference(session, { "gcp.import", target, empty, { { "points", fixture.ground } } }));
     const json index{ { "point_index", 0 } };
     CHECK(EditStep2Georeference(session, { "gcp.update", target, index, { { "point", { { "trajectory_index", 1 } } } } }));
+    CHECK(EditStep2Georeference(session, { "gcp.update", target, index, { { "point", { { "trajectory_index", -1 } } } } }));
     CHECK(DescribeGroundControlPoints(session) == fixture.ground);
     CHECK(EditStep2Georeference(session, { "gcp.update", target, index, { { "point", { { "sigma_m", { 0.0, 1.0, 1.0 } } } } } }));
     REQUIRE_FALSE(EditStep2Georeference(session, { "gcp.update", target, index, { { "point", { { "lidar_height_m", 1.4 } } } } }));

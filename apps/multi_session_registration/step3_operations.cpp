@@ -392,9 +392,12 @@ namespace HDMapping::Processing
                     static_cast<void>(index(edge.index_to, clouds.size()));
                 }
                 for (const auto& cp : session.control_points.cps)
-                    static_cast<void>(index(cp.index_to_pose, clouds.size()));
+                    if (cp.index_to_pose != -1)
+                        static_cast<void>(index(cp.index_to_pose, clouds.size()));
                 for (const auto& gcp : session.ground_control_points.gpcs)
                 {
+                    if (gcp.index_to_node_inner == -1 && gcp.index_to_node_outer == -1)
+                        continue;
                     const auto scan = index(gcp.index_to_node_inner, clouds.size());
                     static_cast<void>(index(gcp.index_to_node_outer, clouds[scan].local_trajectory.size()));
                 }

@@ -169,7 +169,10 @@ TEST_CASE("Publishing and exporting preserves native files and immutable shared 
         trajectory << "13 1 0 0 3 0 1 0 4 0 0 1 5\n";
     }
     auto original_metadata = read_json(source_path);
-    original_metadata["ground_control_points"] = json::array({ { { "index_to_node_inner", 0 }, { "index_to_node_outer", 1 } } });
+    original_metadata["control_points"] = json::array({ { { "index_to_pose", -1 } } });
+    original_metadata["ground_control_points"] = json::array(
+        { { { "index_to_node_inner", 0 }, { "index_to_node_outer", 1 } },
+          { { "index_to_node_inner", -1 }, { "index_to_node_outer", -1 } } });
     write_json(source_path, original_metadata);
     const auto unicode_source = scratch.path / fs::path(u8"źródło chmur");
     fs::rename(source_path.parent_path(), unicode_source);
@@ -225,8 +228,11 @@ TEST_CASE("Publishing and exporting preserves native files and immutable shared 
     CHECK(scans[0].points_local[0].z() == 3.0);
     REQUIRE(scans[0].local_trajectory.size() == 2);
     CHECK(scans[0].local_trajectory[0].m_pose.translation().y() == 3.0);
-    REQUIRE(session.ground_control_points.gpcs.size() == 1);
+    REQUIRE(session.control_points.cps.size() == 1);
+    CHECK(is_unlinked(session.control_points.cps.front()));
+    REQUIRE(session.ground_control_points.gpcs.size() == 2);
     CHECK(session.ground_control_points.gpcs[0].index_to_node_outer == 1);
+    CHECK(is_unlinked(session.ground_control_points.gpcs[1]));
 }
 
 TEST_CASE("Existing results and unrelated directories require an exact replacement identity")

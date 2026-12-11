@@ -48,6 +48,7 @@
 #include <Core/fmt_filesystem.hpp>
 #include <Core/gnss.h>
 #include <Core/icp.h>
+#include <Core/kml_placemarks.h>
 #include <Core/manual_pose_graph_loop_closure.h>
 #include <Core/ndt.h>
 #include <Core/observation_picking.h>
@@ -150,6 +151,7 @@
 #include <RaylibWidgets/CenterOfRotationWindow.h>
 #include <RaylibWidgets/CompassRuler.h>
 #include <RaylibWidgets/OrbitCamera.h>
+#include <RaylibWidgets/PlatformKeys.h>
 #include <RaylibWidgets/PointPicking.h>
 #include <RaylibWidgets/RayPlaneD.h>
 #include <RaylibWidgets/Shaders.h>
@@ -293,6 +295,7 @@ void observationPickingRender(const ObservationPicking& observation_picking);
 void renderLoopClosure(
     PointClouds& point_clouds_container, int index_loop_closure_source, int index_loop_closure_target, int before, int after);
 void renderLoopClosureLabels(PointClouds& point_clouds_container);
+void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& center, Color color);
 void renderGroundControlPoints(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container);
 void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container);
 void renderGNSS(const GNSS& gnss, const PointClouds& point_clouds_container);
@@ -912,86 +915,88 @@ std::vector<std::string> infoLines = {
 // a "Ctrl+J" entry, silently shifting every entry after "J" by one row
 // against the generic list's descriptions; and "Right click + drag" had a
 // stray "n" instead of its real "camera pan" description.
-static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "" },
-                                                         { "", "Ctrl+A", "point cloud Alignment" },
-                                                         { "", "B", "camera Back" },
-                                                         { "", "Ctrl+B", "" },
-                                                         { "", "C", "Compass/ruler" },
-                                                         { "", "Ctrl+C", "Control points" },
-                                                         { "", "D", "" },
-                                                         { "", "Ctrl+D", "" },
-                                                         { "", "E", "" },
-                                                         { "", "Ctrl+E", "lio segments Editor" },
-                                                         { "", "F", "camera Front" },
-                                                         { "", "Ctrl+F", "" },
-                                                         { "", "G", "" },
-                                                         { "", "Ctrl+G", "Ground control points" },
-                                                         { "", "H", "" },
-                                                         { "", "Ctrl+H", "" },
-                                                         { "", "I", "camera Isometric" },
-                                                         { "", "Ctrl+I", "" },
-                                                         { "", "J", "" },
-                                                         { "", "Ctrl+J", "" },
-                                                         { "", "K", "" },
-                                                         { "", "Ctrl+K", "" },
-                                                         { "", "L", "camera Left" },
-                                                         { "", "Ctrl+L", "manual Loop closure" },
-                                                         { "", "M", "" },
-                                                         { "", "Ctrl+M", "Measure distance" },
-                                                         { "", "N", "Next edge (manual loop closure, BoW preview)" },
-                                                         { "", "Ctrl+N", "" },
-                                                         { "", "O", "Ortographic view" },
-                                                         { "", "Ctrl+O", "Open/load session/data" },
-                                                         { "", "P", "Previous edge (manual loop closure, BoW preview)" },
-                                                         { "", "Ctrl+P", "Pose graph slam" },
-                                                         { "", "Q", "" },
-                                                         { "", "Ctrl+Q", "" },
-                                                         { "", "R", "camera Right" },
-                                                         { "", "Ctrl+R", "Random cloud colors" },
-                                                         { "", "Shift+R", "Rotation center" },
-                                                         { "", "S", "" },
-                                                         { "", "Ctrl+S", "Save session" },
-                                                         { "", "Ctrl+Shift+S", "Save subsession" },
-                                                         { "", "T", "camera Top" },
-                                                         { "", "Ctrl+T", "Solid cloud color" },
-                                                         { "", "U", "camera bottom (Under)" },
-                                                         { "", "Ctrl+U", "" },
-                                                         { "", "V", "" },
-                                                         { "", "Ctrl+V", "" },
-                                                         { "", "W", "" },
-                                                         { "", "Ctrl+W", "" },
-                                                         { "", "X", "show aXes" },
-                                                         { "", "Ctrl+X", "" },
-                                                         { "", "Y", "" },
-                                                         { "", "Ctrl+Y", "" },
-                                                         { "", "Z", "camera reset" },
-                                                         { "", "Ctrl+Z", "" },
-                                                         { "", "Shift+Z", "Lock Z" },
-                                                         { "", "1-9", "point size" },
-                                                         { "Special keys", "Up arrow", "" },
-                                                         { "", "Shift + up arrow", "camera translate Up" },
-                                                         { "", "Ctrl + up arrow", "" },
-                                                         { "", "Down arrow", "" },
-                                                         { "", "Shift + down arrow", "camera translate Down" },
-                                                         { "", "Ctrl + down arrow", "" },
-                                                         { "", "Left arrow", "" },
-                                                         { "", "Shift + left arrow", "camera translate Left" },
-                                                         { "", "Ctrl + left arrow", "" },
-                                                         { "", "Right arrow", "" },
-                                                         { "", "Shift + right arrow", "camera translate Right" },
-                                                         { "", "Ctrl + right arrow", "" },
-                                                         { "", "Pg down", "" },
-                                                         { "", "Pg up", "" },
-                                                         { "", "- key", "" },
-                                                         { "", "+ key", "" },
-                                                         { "Mouse related", "Left click + drag", "camera rotate" },
-                                                         { "", "Right click + drag", "camera pan" },
-                                                         { "", "Scroll", "camera zoom" },
-                                                         { "", "Shift + scroll", "camera 5x zoom" },
-                                                         { "", "Shift + drag", "Dock window to screen edges" },
-                                                         { "", "Ctrl + left click", "" },
-                                                         { "", "Ctrl + right click", "change center of rotation" },
-                                                         { "", "Ctrl + middle click", "change center of rotation (if no CP GUI active)" } };
+static const std::vector<ShortcutEntry> appShortcuts = {
+    { "Normal keys", "A", "" },
+    { "", SHORTCUT_CTRL "+A", "point cloud Alignment" },
+    { "", "B", "camera Back" },
+    { "", SHORTCUT_CTRL "+B", "" },
+    { "", "C", "Compass/ruler" },
+    { "", SHORTCUT_CTRL "+C", "Control points" },
+    { "", "D", "" },
+    { "", SHORTCUT_CTRL "+D", "" },
+    { "", "E", "" },
+    { "", SHORTCUT_CTRL "+E", "lio segments Editor" },
+    { "", "F", "camera Front" },
+    { "", SHORTCUT_CTRL "+F", "" },
+    { "", "G", "" },
+    { "", SHORTCUT_CTRL "+G", "Ground control points" },
+    { "", "H", "" },
+    { "", SHORTCUT_CTRL "+H", "" },
+    { "", "I", "camera Isometric" },
+    { "", SHORTCUT_CTRL "+I", "" },
+    { "", "J", "" },
+    { "", SHORTCUT_CTRL "+J", "" },
+    { "", "K", "" },
+    { "", SHORTCUT_CTRL "+K", "" },
+    { "", "L", "camera Left" },
+    { "", SHORTCUT_CTRL "+L", "manual Loop closure" },
+    { "", "M", "" },
+    { "", SHORTCUT_CTRL "+M", "Measure distance" },
+    { "", "N", "Next edge (manual loop closure, BoW preview)" },
+    { "", SHORTCUT_CTRL "+N", "" },
+    { "", "O", "Ortographic view" },
+    { "", SHORTCUT_CTRL "+O", "Open/load session/data" },
+    { "", "P", "Previous edge (manual loop closure, BoW preview)" },
+    { "", SHORTCUT_CTRL "+P", "Pose graph slam" },
+    { "", "Q", "" },
+    { "", SHORTCUT_CTRL "+Q", "" },
+    { "", "R", "camera Right" },
+    { "", SHORTCUT_CTRL "+R", "Random cloud colors" },
+    { "", "Shift+R", "Rotation center" },
+    { "", "S", "" },
+    { "", SHORTCUT_CTRL "+S", "Save session" },
+    { "", SHORTCUT_CTRL "+Shift+S", "Save subsession" },
+    { "", "T", "camera Top" },
+    { "", SHORTCUT_CTRL "+T", "Solid cloud color" },
+    { "", "U", "camera bottom (Under)" },
+    { "", SHORTCUT_CTRL "+U", "" },
+    { "", "V", "" },
+    { "", SHORTCUT_CTRL "+V", "" },
+    { "", "W", "" },
+    { "", SHORTCUT_CTRL "+W", "" },
+    { "", "X", "show aXes" },
+    { "", SHORTCUT_CTRL "+X", "" },
+    { "", "Y", "" },
+    { "", SHORTCUT_CTRL "+Y", "" },
+    { "", "Z", "camera reset" },
+    { "", SHORTCUT_CTRL "+Z", "" },
+    { "", "Shift+Z", "Lock Z" },
+    { "", "1-9", "point size" },
+    { "Special keys", "Up arrow", "" },
+    { "", "Shift + up arrow", "camera translate Up" },
+    { "", SHORTCUT_CTRL " + up arrow", "" },
+    { "", "Down arrow", "" },
+    { "", "Shift + down arrow", "camera translate Down" },
+    { "", SHORTCUT_CTRL " + down arrow", "" },
+    { "", "Left arrow", "" },
+    { "", "Shift + left arrow", "camera translate Left" },
+    { "", SHORTCUT_CTRL " + left arrow", "" },
+    { "", "Right arrow", "" },
+    { "", "Shift + right arrow", "camera translate Right" },
+    { "", SHORTCUT_CTRL " + right arrow", "" },
+    { "", "Pg down", "" },
+    { "", "Pg up", "" },
+    { "", "- key", "" },
+    { "", "+ key", "" },
+    { "Mouse related", "Left click + drag", "camera rotate" },
+    { "", "Right click + drag", "camera pan" },
+    { "", "Scroll", "camera zoom" },
+    { "", "Shift + scroll", "camera 5x zoom" },
+    { "", "Shift + drag", "Dock window to screen edges" },
+    { "", SHORTCUT_CTRL " + left click", "" },
+    { "", SHORTCUT_CTRL " + right click", "change center of rotation" },
+    { "", SHORTCUT_CTRL " + middle click", "change center of rotation (if no CP GUI active)" }
+};
 
 namespace fs = std::filesystem;
 
@@ -1077,15 +1082,22 @@ struct SectionPlane
 {
     bool used = true;
     bool flip = false;
-    Eigen::Affine3d pose = Eigen::Affine3d::Identity();
+    Eigen::Affine3d local_pose = Eigen::Affine3d::Identity(); //!< relative to SectionTool::slab_pose
 };
+constexpr int kSectionGizmoSlab = 2;
 struct SectionTool
 {
     bool enabled = true;
     bool initialized = false;
+    Eigen::Affine3d slab_pose = Eigen::Affine3d::Identity(); //!< moves both planes together
     SectionPlane planes[2];
-    int gizmo_plane = -1;
+    int gizmo_plane = -1; //!< -1: none, 0/1: plane, kSectionGizmoSlab: both planes
     float display_half_size = 10.0f;
+
+    Eigen::Affine3d planeWorldPose(int i) const
+    {
+        return slab_pose * planes[i].local_pose;
+    }
 };
 SectionTool section_tool;
 
@@ -1102,6 +1114,8 @@ int index_loop_closure_source = 0;
 int index_loop_closure_target = 0;
 int index_begin = 0;
 int index_end = 0;
+//! Manual loop closure draws the trajectory only from index_begin to index_end (LIO segments editor)
+bool loop_closure_trajectory_in_range = false;
 
 ColorScheme csPointCloud = CS_GRAD_INTENS;
 ColorScheme csTrajectory = CS_SOLID;
@@ -2944,6 +2958,13 @@ void loop_closure_gui()
         const auto point_cloud_upper = session.point_clouds_container.point_clouds.size() - 1;
 
         ImGui::Checkbox("Render source as red target as blue", &session.pose_graph_loop_closure.render_source_as_red_target_as_blue);
+        ImGui::Checkbox("Show trajectory only in index range", &loop_closure_trajectory_in_range);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Draw the green trajectory only from 'index from' to 'index to' of the LIO segments editor (now %d - %d).\n"
+                "Display only: loop closure and ICP still use all scans.",
+                index_begin,
+                index_end);
 
         ImGui::Text("Num edge extended:");
 
@@ -2965,7 +2986,7 @@ void loop_closure_gui()
         ImGui::Text(" after: ");
         ImGui::SameLine();
 
-        ImGui::SliderInt("##ts", &num_edge_extended_after, index_loop_closure_target, static_cast<int>(point_cloud_upper));
+        ImGui::SliderInt("##ts", &num_edge_extended_after, 0, static_cast<int>(point_cloud_upper));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("min 0; max %zu", point_cloud_upper);
         ImGui::SameLine();
@@ -3435,6 +3456,93 @@ void lio_segments_gui()
 }
 
 // -----------------------------------------------------------------------------
+// GCPs and CPs from a Google Earth KMZ/KML file. Points are WGS84 and are projected with the session's ENU origin. The
+// first source to set that origin keeps it: if GNSS wasn't loaded, the first placemark becomes the origin and a later
+// "GNSS > Load GNSS" keeps it. KML heights are ignored (Google Earth clamps them to the ground), so the points are
+// imported unlinked with unknown height: the user links each GCP to a trajectory node, or each CP to a picked point,
+// and sets Z from it.
+static double gcp_import_sigma_xy = 2.0;
+static double cp_import_sigma_xy = 2.0;
+
+//! Point placemarks of a KMZ/KML file, projected to the session frame.
+struct KmlPositions
+{
+    std::vector<std::string> names;
+    std::vector<Eigen::Vector2d> positions_xy;
+};
+
+static std::optional<KmlPositions> loadKmlPositions(const std::string& file_name)
+{
+    const auto placemarks = kml::load_point_placemarks(sessionPathFromText(file_name));
+    if (!placemarks)
+    {
+        spdlog::error("Can't read KML/KMZ file '{}'", file_name);
+        return std::nullopt;
+    }
+    if (placemarks->empty())
+    {
+        spdlog::warn("No point placemarks in '{}'", file_name);
+        return std::nullopt;
+    }
+
+    GNSS& gnss = tls_registration.gnss;
+    if (gnss.WGS84ReferenceLatitude == 0.0 && gnss.WGS84ReferenceLongitude == 0.0)
+    {
+        gnss.WGS84ReferenceLatitude = placemarks->front().latitude_deg;
+        gnss.WGS84ReferenceLongitude = placemarks->front().longitude_deg;
+        gnss.setWGS84ReferenceFromFirstPose = false;
+        spdlog::info(
+            "No WGS84 reference yet: set it from placemark '{}' (lat {:.8f}, lon {:.8f})",
+            placemarks->front().name,
+            gnss.WGS84ReferenceLatitude,
+            gnss.WGS84ReferenceLongitude);
+    }
+
+    KmlPositions result;
+    std::vector<Eigen::Vector3d> lla;
+    for (const auto& p : *placemarks)
+    {
+        lla.emplace_back(p.latitude_deg, p.longitude_deg, gnss.topocentric_reference_height());
+        result.names.push_back(p.name);
+    }
+    const auto enu = gnss.project_lla_using_proj(lla);
+    if (enu.size() != lla.size())
+    {
+        spdlog::error("Can't project KML points to the session frame (PROJ failed)");
+        return std::nullopt;
+    }
+
+    for (const auto& e : enu)
+        result.positions_xy.push_back(e.head<2>() - session.point_clouds_container.offset.head<2>());
+    return result;
+}
+
+static void importGroundControlPointsFromKml(const std::string& file_name)
+{
+    const auto kml_positions = loadKmlPositions(file_name);
+    if (!kml_positions)
+        return;
+    const int added = session.ground_control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, gcp_import_sigma_xy);
+    spdlog::info(
+        "Imported {} of {} point(s) from '{}' as unlinked GCPs. Link each to a trajectory node and set its Z",
+        added,
+        kml_positions->names.size(),
+        file_name);
+}
+
+static void importControlPointsFromKml(const std::string& file_name)
+{
+    const auto kml_positions = loadKmlPositions(file_name);
+    if (!kml_positions)
+        return;
+    const int added = session.control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, cp_import_sigma_xy);
+    spdlog::info(
+        "Imported {} of {} point(s) from '{}' as unlinked CPs. Link each to a picked point and set its Z",
+        added,
+        kml_positions->names.size(),
+        file_name);
+}
+
 // Persist the optional reference tracks alongside the native session metadata.
 static void writeGnssTumToSessionFile(const std::string& path, const GNSS& gnss, const TUM& tum)
 {
@@ -3555,7 +3663,8 @@ void loadSessionFromPath(const std::string& path)
 
         [[maybe_unused]] pfd::message message(
             "Load session",
-            "Unsupported file:\n" + path + "\n\nDrop a session file (*.mjs/*.json) or e57 file(s).",
+            "Unsupported file:\n" + path +
+                "\n\nDrop a session file (*.mjs/*.json), e57 file(s) or, with a session loaded, KMZ/KML file(s).",
             pfd::choice::ok,
             pfd::icon::error);
         message.result();
@@ -3962,11 +4071,45 @@ void openE57(bool fillInSession)
 // is used, matching the old drop behavior). One or more E57 files are imported together via
 // loadE57Files() -- same as multi-selecting them in the "Open e57" file dialog, so the drop
 // honors "Downsample during load" (tls_registration.is_decimate/bucket_x/y/z) exactly like that
-// dialog does. Any other extension falls back to loadSessionFromPath()'s "unsupported" message.
+// dialog does. KMZ/KML files are imported into the loaded session as unlinked CPs if the Control Point window is
+// open, like "Import CPs from KMZ/KML", else as unlinked GCPs, like "Import GCPs from KMZ/KML". Any other extension
+// falls back to loadSessionFromPath()'s "unsupported" message.
 void loadDroppedFiles(const std::vector<std::string>& paths)
 {
     if (paths.empty())
         return;
+
+    const auto is_kml = [](const std::string& p)
+    {
+        const std::string ext = lowerExtension(p);
+        return ext == ".kmz" || ext == ".kml";
+    };
+    if (is_kml(paths[0]))
+    {
+        const bool as_control_points = session.control_points.is_imgui;
+        const char* what = as_control_points ? "CPs" : "GCPs";
+        if (session.point_clouds_container.point_clouds.empty())
+        {
+            spdlog::error("Can't import {} from '{}': load a session first", what, paths[0]);
+            [[maybe_unused]] pfd::message message(
+                std::string("Import ") + what, "Load a session before dropping a KMZ/KML file.", pfd::choice::ok, pfd::icon::error);
+            message.result();
+            return;
+        }
+        for (const auto& p : paths)
+        {
+            if (!is_kml(p))
+                spdlog::warn("Ignoring non-KMZ/KML file dropped alongside KMZ/KML file(s): '{}'", p);
+            else if (as_control_points)
+                importControlPointsFromKml(p);
+            else
+                importGroundControlPointsFromKml(p);
+        }
+        setLocationHintFromFile(paths.back());
+        if (!as_control_points)
+            session.ground_control_points.is_imgui = true;
+        return;
+    }
 
     if (lowerExtension(paths[0]) == ".e57")
     {
@@ -4243,196 +4386,202 @@ void settings_gui()
             ImGui::SetTooltip(zText);
         ImGui::PopItemWidth();
 
-        ImGui::Separator();
-        // common_data
-        // manual_pose_graph_loop_closure_mode
+        static bool hide_lecacy = true;
+        ImGui::Checkbox("Hide legacy functions", &hide_lecacy);
 
-        if (ImGui::Button("Load RESSO file (transformation_GroundTruth.reg)"))
+        if (!hide_lecacy)
         {
-            std::string input_file_name = "";
-            input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO", mandeye::fd::Resso_filter);
-            spdlog::info("RESSO file: '{}'", input_file_name);
+            ImGui::Separator();
+            // common_data
+            // manual_pose_graph_loop_closure_mode
 
-            if (input_file_name.size() > 0)
+            if (ImGui::Button("Load RESSO file (transformation_GroundTruth.reg)"))
             {
-                session.working_directory = fs::path(input_file_name).parent_path().string();
+                std::string input_file_name = "";
+                input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO", mandeye::fd::Resso_filter);
+                spdlog::info("RESSO file: '{}'", input_file_name);
 
-                markBulkEdit();
-                if (!session.point_clouds_container.load(
-                        session.working_directory.c_str(),
-                        input_file_name.c_str(),
-                        tls_registration.is_decimate,
-                        tls_registration.bucket_x,
-                        tls_registration.bucket_y,
-                        tls_registration.bucket_z,
-                        session.load_cache_mode))
+                if (input_file_name.size() > 0)
                 {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    openedStep2Session(input_file_name);
-                    spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    session.working_directory = fs::path(input_file_name).parent_path().string();
+
+                    markBulkEdit();
+                    if (!session.point_clouds_container.load(
+                            session.working_directory.c_str(),
+                            input_file_name.c_str(),
+                            tls_registration.is_decimate,
+                            tls_registration.bucket_x,
+                            tls_registration.bucket_y,
+                            tls_registration.bucket_z,
+                            session.load_cache_mode))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        openedStep2Session(input_file_name);
+                        spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    }
                 }
             }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Save RESSO file"))
-        {
-            const auto output_file_name = mandeye::fd::SaveFileDialog("Save RESSO file", mandeye::fd::Resso_filter);
-            spdlog::info("RESSO file to save: '{}'", output_file_name);
-            if (output_file_name.size() > 0)
-                session.point_clouds_container.save_poses(fs::path(output_file_name).string(), false);
-        }
-        ImGui::Text("RESSO dataset: ");
-        ImGui::SameLine();
-        ImGuiHyperlink("https://3d.bk.tudelft.nl/liangliang/publications/2019/plade/resso.html");
-
-        ImGui::NewLine();
-
-        if (ImGui::Button("Load ETH file (pairs.txt)"))
-        {
-            std::string input_file_name = "";
-            input_file_name = mandeye::fd::OpenFileDialogOneFile("Load ETH file", {});
-            if (input_file_name.size() > 0)
+            ImGui::SameLine();
+            if (ImGui::Button("Save RESSO file"))
             {
-                session.working_directory = fs::path(input_file_name).parent_path().string();
+                const auto output_file_name = mandeye::fd::SaveFileDialog("Save RESSO file", mandeye::fd::Resso_filter);
+                spdlog::info("RESSO file to save: '{}'", output_file_name);
+                if (output_file_name.size() > 0)
+                    session.point_clouds_container.save_poses(fs::path(output_file_name).string(), false);
+            }
+            ImGui::Text("RESSO dataset: ");
+            ImGui::SameLine();
+            ImGuiHyperlink("https://3d.bk.tudelft.nl/liangliang/publications/2019/plade/resso.html");
 
-                markBulkEdit();
-                if (!session.point_clouds_container.load_eth(
-                        session.working_directory.c_str(),
-                        input_file_name.c_str(),
-                        tls_registration.is_decimate,
-                        tls_registration.bucket_x,
-                        tls_registration.bucket_y,
-                        tls_registration.bucket_z))
+            ImGui::NewLine();
+
+            if (ImGui::Button("Load ETH file (pairs.txt)"))
+            {
+                std::string input_file_name = "";
+                input_file_name = mandeye::fd::OpenFileDialogOneFile("Load ETH file", {});
+                if (input_file_name.size() > 0)
                 {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    openedStep2Session(input_file_name);
-                    spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    session.working_directory = fs::path(input_file_name).parent_path().string();
+
+                    markBulkEdit();
+                    if (!session.point_clouds_container.load_eth(
+                            session.working_directory.c_str(),
+                            input_file_name.c_str(),
+                            tls_registration.is_decimate,
+                            tls_registration.bucket_x,
+                            tls_registration.bucket_y,
+                            tls_registration.bucket_z))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        openedStep2Session(input_file_name);
+                        spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    }
                 }
             }
-        }
-        ImGui::Text("ETH dataset: ");
-        ImGui::SameLine();
-        ImGuiHyperlink("https://prs.igp.ethz.ch/research/completed_projects/automatic_registration_of_point_clouds.html");
+            ImGui::Text("ETH dataset: ");
+            ImGui::SameLine();
+            ImGuiHyperlink("https://prs.igp.ethz.ch/research/completed_projects/automatic_registration_of_point_clouds.html");
 
-        ImGui::NewLine();
+            ImGui::NewLine();
 
-        if (ImGui::Button("Load 3DTK files (select all *.txt files)"))
-        {
-            session.point_clouds_container.point_clouds.clear();
-            std::vector<std::string> input_file_names;
-            input_file_names = mandeye::fd::OpenFileDialog("Load txt files", {}, true);
-
-            if (input_file_names.size() > 0)
+            if (ImGui::Button("Load 3DTK files (select all *.txt files)"))
             {
-                session.working_directory = fs::path(input_file_names[0]).parent_path().string();
+                std::vector<std::string> input_file_names;
+                input_file_names = mandeye::fd::OpenFileDialog("Load txt files", {}, true);
 
-                spdlog::info("TXT files:");
-                for (size_t i = 0; i < input_file_names.size(); i++)
-                    spdlog::info("{}", input_file_names[i]);
+                if (input_file_names.size() > 0)
+                {
+                    session.working_directory = fs::path(input_file_names[0]).parent_path().string();
 
-                markBulkEdit();
-                if (!session.point_clouds_container.load_3DTK_tls(
-                        input_file_names,
-                        tls_registration.is_decimate,
-                        tls_registration.bucket_x,
-                        tls_registration.bucket_y,
-                        tls_registration.bucket_z))
-                {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    openedStep2Session(session.working_directory);
-                    spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    spdlog::info("TXT files:");
+                    for (size_t i = 0; i < input_file_names.size(); i++)
+                        spdlog::info("{}", input_file_names[i]);
+
+                    markBulkEdit();
+                    session.point_clouds_container.point_clouds.clear();
+                    if (!session.point_clouds_container.load_3DTK_tls(
+                            input_file_names,
+                            tls_registration.is_decimate,
+                            tls_registration.bucket_x,
+                            tls_registration.bucket_y,
+                            tls_registration.bucket_z))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        openedStep2Session(session.working_directory);
+                        spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    }
                 }
             }
-        }
-        ImGui::Text("3DTK dataset (18: the campus of the Jacobs University Bremen)");
-        ImGui::SameLine();
-        ImGuiHyperlink("http://kos.informatik.uni-osnabrueck.de/3Dscans/");
+            ImGui::Text("3DTK dataset (18: the campus of the Jacobs University Bremen)");
+            ImGui::SameLine();
+            ImGuiHyperlink("http://kos.informatik.uni-osnabrueck.de/3Dscans/");
 
-        ImGui::NewLine();
+            ImGui::NewLine();
 
-        if (ImGui::Button("Update initial poses from RESSO file"))
-        {
-            std::string input_file_name;
-            input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
-            if (input_file_name.size() > 0)
+            if (ImGui::Button("Update initial poses from RESSO file"))
             {
-                session.working_directory = fs::path(input_file_name).parent_path().string();
+                std::string input_file_name;
+                input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
+                if (input_file_name.size() > 0)
+                {
+                    session.working_directory = fs::path(input_file_name).parent_path().string();
 
-                if (!session.point_clouds_container.update_initial_poses_from_RESSO(
-                        session.working_directory.c_str(), input_file_name.c_str()))
-                {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    session.point_clouds_container.initial_poses_file_name = input_file_name;
-                    spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    if (!session.point_clouds_container.update_initial_poses_from_RESSO(
+                            session.working_directory.c_str(), input_file_name.c_str()))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        session.point_clouds_container.initial_poses_file_name = input_file_name;
+                        spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                    }
                 }
             }
-        }
-        ImGui::SameLine();
-        ImGui::Text(session.point_clouds_container.initial_poses_file_name.c_str());
+            ImGui::SameLine();
+            ImGui::Text(session.point_clouds_container.initial_poses_file_name.c_str());
 
-        if (ImGui::Button("Update poses from RESSO file"))
-        {
-            std::string input_file_name;
-            input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
-
-            if (input_file_name.size() > 0)
+            if (ImGui::Button("Update poses from RESSO file"))
             {
-                session.working_directory = fs::path(input_file_name).parent_path().string();
+                std::string input_file_name;
+                input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
 
-                if (!session.point_clouds_container.update_poses_from_RESSO(session.working_directory.c_str(), input_file_name.c_str()))
+                if (input_file_name.size() > 0)
                 {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
-                    session.point_clouds_container.poses_file_name = input_file_name;
+                    session.working_directory = fs::path(input_file_name).parent_path().string();
+
+                    if (!session.point_clouds_container.update_poses_from_RESSO(session.working_directory.c_str(), input_file_name.c_str()))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                        session.point_clouds_container.poses_file_name = input_file_name;
+                    }
                 }
             }
-        }
-        ImGui::SameLine();
+            ImGui::SameLine();
 
-        if (ImGui::Button("Update poses from RESSO file (inverse)"))
-        {
-            std::string input_file_name;
-            input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
-
-            if (input_file_name.size() > 0)
+            if (ImGui::Button("Update poses from RESSO file (inverse)"))
             {
-                session.working_directory = fs::path(input_file_name).parent_path().string();
+                std::string input_file_name;
+                input_file_name = mandeye::fd::OpenFileDialogOneFile("Load RESSO file", {});
 
-                if (!session.point_clouds_container.update_poses_from_RESSO_inverse(
-                        session.working_directory.c_str(), input_file_name.c_str()))
+                if (input_file_name.size() > 0)
                 {
-                    spdlog::error("Error loading file!");
-                    return;
-                }
-                else
-                {
-                    spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
-                    session.point_clouds_container.poses_file_name = input_file_name;
+                    session.working_directory = fs::path(input_file_name).parent_path().string();
+
+                    if (!session.point_clouds_container.update_poses_from_RESSO_inverse(
+                            session.working_directory.c_str(), input_file_name.c_str()))
+                    {
+                        spdlog::error("Error loading file!");
+                        return;
+                    }
+                    else
+                    {
+                        spdlog::info("Updated: {} point_clouds", session.point_clouds_container.point_clouds.size());
+                        session.point_clouds_container.poses_file_name = input_file_name;
+                    }
                 }
             }
+            ImGui::SameLine();
+            ImGui::Text(session.point_clouds_container.poses_file_name.c_str());
         }
-        ImGui::SameLine();
-        ImGui::Text(session.point_clouds_container.poses_file_name.c_str());
 
         ImGui::Separator();
 
@@ -4752,11 +4901,20 @@ void renderLoopClosure(
     // Pose-sequence trail across the whole session, as a chain of thick
     // green cylinders (sphere at each joint), sized relative to the current
     // zoom (app_state.camera.euler.translate.z) so it stays visible next to the point cloud.
+    // Only the LIO segments editor's index range when that is chosen and a range is set.
+    size_t trail_begin = 0;
+    size_t trail_end = pointClouds.size() - 1;
+    if (loop_closure_trajectory_in_range && index_end > index_begin && static_cast<size_t>(index_begin) < pointClouds.size())
+    {
+        trail_begin = static_cast<size_t>(index_begin);
+        trail_end = std::min(static_cast<size_t>(index_end), pointClouds.size() - 1);
+    }
     const float tubeRadius = std::max(0.005f, fabsf(app_state.camera.euler.translate.z) * 0.001f);
     bool first = true;
     Vector3 prev{};
-    for (const auto& pc : pointClouds)
+    for (size_t i = trail_begin; i <= trail_end; ++i)
     {
+        const auto& pc = pointClouds[i];
         Vector3 p = Vector3{ static_cast<float>(pc.m_pose.translation().x()),
                              static_cast<float>(pc.m_pose.translation().y()),
                              static_cast<float>(pc.m_pose.translation().z()) };
@@ -4793,6 +4951,34 @@ void renderLoopClosure(
         Vector3 pMidUp = Vector3{ static_cast<float>(midUp.x()), static_cast<float>(midUp.y()), static_cast<float>(midUp.z()) };
         DrawCylinderEx(pMid, pMidUp, tubeRadius, tubeRadius, 8, c);
     }
+
+    // px, py, pz ellipsoid of the active edge's ICP uncertainty (Monte Carlo: magenta, at the mean result; else yellow,
+    // at the current pose) around the index_to scan origin. The covariance is in the index_from scan's frame and is
+    // rotated here to world.
+    const auto& loop_closure = session.pose_graph_loop_closure;
+    if (loop_closure.icp_uncertainty_is_current())
+    {
+        const auto& uncertainty = loop_closure.icp_uncertainty;
+        const bool monte_carlo = uncertainty.method == ManualPoseGraphLoopClosure::IcpUncertaintyMethod::MonteCarlo;
+        const Eigen::Matrix<double, 6, 6>& covariance_6 = monte_carlo ? uncertainty.spread.covariance : uncertainty.residuals.covariance;
+        if (covariance_6.allFinite())
+        {
+            const auto& edge = loop_closure.edges[uncertainty.edge];
+            const Eigen::Affine3d& m_from = pointClouds[edge.index_from].m_pose;
+            const TaitBryanPose& pose = edge.relative_pose_tb;
+            Eigen::Vector3d center_local(pose.px, pose.py, pose.pz);
+            if (monte_carlo)
+            {
+                center_local += uncertainty.spread.mean_offset.head<3>();
+            }
+            const Eigen::Matrix3d covariance = m_from.linear() * covariance_6.topLeftCorner<3, 3>() * m_from.linear().transpose();
+            // Eigen decomposition rather than Cholesky: a direction can have zero variance.
+            const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(covariance);
+            const Eigen::Matrix3d transform = uncertainty.ellipsoid_sigma * eigen_solver.eigenvectors() *
+                eigen_solver.eigenvalues().cwiseMax(0.0).cwiseSqrt().asDiagonal();
+            drawEllipsoid(transform, m_from * center_local, monte_carlo ? MAGENTA : YELLOW);
+        }
+    }
 }
 
 // Was GroundControlPoints::draw_ellipse() (core/src/ground_control_points.cpp)
@@ -4804,8 +4990,13 @@ void renderLoopClosure(
 void drawUncertaintyEllipse(const Eigen::Matrix3d& covar, const Eigen::Vector3d& mean, Color color)
 {
     Eigen::LLT<Eigen::Matrix<double, 3, 3>> cholSolver(covar);
-    Eigen::Matrix3d transform = cholSolver.matrixL();
+    drawEllipsoid(cholSolver.matrixL(), mean, color);
+}
 
+//! Wireframe of the unit sphere mapped by x -> transform * x + center.
+void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& center, Color color)
+{
+    const Eigen::Vector3d& mean = center;
     const double pi = 3.141592;
     const double di = 0.02;
     const double dj = 0.04;
@@ -4856,21 +5047,48 @@ void drawUncertaintyEllipse(const Eigen::Matrix3d& covar, const Eigen::Vector3d&
 // no BeginMode3D needed). Name/height text labels are handled separately by
 // renderGroundControlPointsLabels() (2D screen-space DrawText, same
 // reasoning as renderLoopClosureLabels()).
+// Marks the GCP whose Link/Remove button is hovered in the GCP window: a sphere and a tall beacon line so it can be
+// found at any zoom, yellow for Link (plus a preview line to the picked node), red for Remove.
+static void renderHoveredGroundControlPoint(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
+{
+    using HoverAction = GroundControlPoints::HoverAction;
+    const int index = ground_control_points.hovered_gcp_index;
+    if (!ground_control_points.is_imgui || ground_control_points.hovered_action == HoverAction::None || index < 0 ||
+        static_cast<size_t>(index) >= ground_control_points.gpcs.size())
+        return;
+
+    const auto& gcp = ground_control_points.gpcs[index];
+    const Vector3 top{ static_cast<float>(gcp.x), static_cast<float>(gcp.y), static_cast<float>(gcp.z + gcp.lidar_height_above_ground) };
+    const Color color = ground_control_points.hovered_action == HoverAction::Remove ? RED : YELLOW;
+    constexpr float beacon_height = 5.0f;
+
+    DrawSphere(top, 0.15f, Fade(color, 0.6f));
+    DrawLine3D(top, Vector3{ top.x, top.y, top.z + beacon_height }, color);
+
+    if (ground_control_points.hovered_action == HoverAction::Link)
+    {
+        GroundControlPoint picked{};
+        picked.index_to_node_inner = ground_control_points.picking_mode_index_to_node_inner;
+        picked.index_to_node_outer = ground_control_points.picking_mode_index_to_node_outer;
+        if (is_linked(picked, point_clouds_container))
+        {
+            const auto& pc = point_clouds_container.point_clouds[picked.index_to_node_inner];
+            const Eigen::Vector3d n = pc.m_pose * pc.local_trajectory[picked.index_to_node_outer].m_pose.translation();
+            const Vector3 node{ static_cast<float>(n.x()), static_cast<float>(n.y()), static_cast<float>(n.z()) };
+            DrawSphere(node, 0.1f, Fade(color, 0.6f));
+            DrawLine3D(node, top, color);
+        }
+    }
+}
+
 void renderGroundControlPoints(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
 {
+    renderHoveredGroundControlPoint(ground_control_points, point_clouds_container);
+
     for (const auto& gcp : ground_control_points.gpcs)
     {
-        if (gcp.index_to_node_inner < 0 || static_cast<size_t>(gcp.index_to_node_inner) >= point_clouds_container.point_clouds.size())
-        {
-            continue;
-        }
-        const auto& pc = point_clouds_container.point_clouds[gcp.index_to_node_inner];
-        if (gcp.index_to_node_outer < 0 || static_cast<size_t>(gcp.index_to_node_outer) >= pc.local_trajectory.size())
-        {
-            continue;
-        }
-
-        Eigen::Vector3d c = pc.m_pose * pc.local_trajectory[gcp.index_to_node_outer].m_pose.translation();
+        // An unlinked GCP is drawn without the connector to its trajectory node.
+        const bool linked = is_linked(gcp, point_clouds_container);
         float h = static_cast<float>(gcp.lidar_height_above_ground);
         Vector3 g{ static_cast<float>(gcp.x), static_cast<float>(gcp.y), static_cast<float>(gcp.z) };
 
@@ -4884,11 +5102,16 @@ void renderGroundControlPoints(const GroundControlPoints& ground_control_points,
 
         DrawLine3D(g, Vector3{ g.x, g.y, g.z + h }, markColor);
 
-        const Color connectorColor{ 0, 77, 153, 255 }; // was glColor3f(0.0f, 0.3f, 0.6f)
-        DrawLine3D(
-            Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) },
-            Vector3{ g.x, g.y, g.z + h },
-            connectorColor);
+        if (linked)
+        {
+            const auto& pc = point_clouds_container.point_clouds[gcp.index_to_node_inner];
+            const Eigen::Vector3d c = pc.m_pose * pc.local_trajectory[gcp.index_to_node_outer].m_pose.translation();
+            const Color connectorColor{ 0, 77, 153, 255 }; // was glColor3f(0.0f, 0.3f, 0.6f)
+            DrawLine3D(
+                Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) },
+                Vector3{ g.x, g.y, g.z + h },
+                connectorColor);
+        }
 
         if (ground_control_points.draw_uncertainty)
         {
@@ -5159,13 +5382,6 @@ void renderControlPoints(const ControlPoints& control_points, PointClouds& point
 
     for (const auto& cp : control_points.cps)
     {
-        if (cp.index_to_pose < 0 || static_cast<size_t>(cp.index_to_pose) >= pointClouds.size())
-        {
-            continue;
-        }
-
-        Eigen::Vector3d p(cp.x_source_local, cp.y_source_local, cp.z_source_local);
-        Eigen::Vector3d c = pointClouds[cp.index_to_pose].m_pose * p;
         Vector3 g{ static_cast<float>(cp.x_target_global), static_cast<float>(cp.y_target_global), static_cast<float>(cp.z_target_global) };
 
         DrawLine3D(Vector3{ g.x - 0.05f, g.y, g.z }, Vector3{ g.x + 0.05f, g.y, g.z }, markColor);
@@ -5175,7 +5391,13 @@ void renderControlPoints(const ControlPoints& control_points, PointClouds& point
         // Original's 5th line pair was glVertex3f(g,g) twice -- a
         // degenerate zero-length segment that draws nothing. Dropped.
 
-        DrawLine3D(Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) }, g, connectorColor);
+        // An unlinked CP has no source point, so it is drawn without the connector.
+        if (cp.index_to_pose >= 0 && static_cast<size_t>(cp.index_to_pose) < pointClouds.size())
+        {
+            const Eigen::Vector3d c =
+                pointClouds[cp.index_to_pose].m_pose * Eigen::Vector3d(cp.x_source_local, cp.y_source_local, cp.z_source_local);
+            DrawLine3D(Vector3{ static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z()) }, g, connectorColor);
+        }
 
         if (control_points.draw_uncertainty)
         {
@@ -5388,12 +5610,14 @@ int sectionClipPlanes(Eigen::Vector4d out[2])
         return 0;
 
     int count = 0;
-    for (const auto& plane : section_tool.planes)
+    for (int i = 0; i < 2; i++)
     {
+        const SectionPlane& plane = section_tool.planes[i];
         if (!plane.used)
             continue;
-        const Eigen::Vector3d n = plane.pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
-        out[count++] = Eigen::Vector4d(n.x(), n.y(), n.z(), -n.dot(plane.pose.translation()));
+        const Eigen::Affine3d pose = section_tool.planeWorldPose(i);
+        const Eigen::Vector3d n = pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
+        out[count++] = Eigen::Vector4d(n.x(), n.y(), n.z(), -n.dot(pose.translation()));
     }
     return count;
 }
@@ -5584,11 +5808,12 @@ void section_gui()
     {
         section_tool.initialized = true;
         const Vector3& c = app_state.camera.euler.rotationCenter;
+        section_tool.slab_pose.translation() = Eigen::Vector3d(c.x, c.y, c.z);
         for (int i = 0; i < 2; i++)
         {
             SectionPlane& plane = section_tool.planes[i];
             plane.flip = (i == 1);
-            plane.pose.translation() = Eigen::Vector3d(c.x, c.y, c.z + (i == 0 ? -0.25 : 0.25));
+            plane.local_pose.translation() = Eigen::Vector3d(0.0, 0.0, i == 0 ? -0.25 : 0.25);
         }
     }
 
@@ -5599,6 +5824,10 @@ void section_gui()
         ImGui::SetTooltip("Hide points outside the section (also ignored when measuring)");
     ImGui::SameLine();
     ImGui::RadioButton("No gizmo", &section_tool.gizmo_plane, -1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Slab", &section_tool.gizmo_plane, kSectionGizmoSlab);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Move/rotate both planes together");
 
     ImGui::Separator();
     for (int i = 0; i < 2; i++)
@@ -5617,15 +5846,16 @@ void section_gui()
             ImGui::SetTooltip("Swap which side of the plane is kept");
         ImGui::SameLine();
         if (ImGui::Button("Level"))
-            plane.pose.linear() = Eigen::Matrix3d::Identity();
+            plane.local_pose.linear() = section_tool.slab_pose.linear().transpose();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Make the plane horizontal again (keeps its position)");
 
-        Eigen::Vector3d origin = plane.pose.translation();
+        const Eigen::Affine3d world_pose = section_tool.planeWorldPose(i);
+        Eigen::Vector3d origin = world_pose.translation();
         if (ImGui::InputScalarN("Origin [m]", ImGuiDataType_Double, origin.data(), 3, nullptr, nullptr, "%.3f"))
-            plane.pose.translation() = origin;
+            plane.local_pose.translation() = section_tool.slab_pose.inverse() * origin;
 
-        const Eigen::Vector3d n = plane.pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
+        const Eigen::Vector3d n = world_pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
         ImGui::Text("Kept side normal: %.3f %.3f %.3f", n.x(), n.y(), n.z());
 
         ImGui::PopID();
@@ -5658,10 +5888,11 @@ void draw_section_preview()
         {
             return Vector3{ static_cast<float>(v.x()), static_cast<float>(v.y()), static_cast<float>(v.z()) };
         };
-        const Eigen::Vector3d o = plane.pose.translation();
-        const Eigen::Vector3d ex = plane.pose.linear().col(0).normalized() * s;
-        const Eigen::Vector3d ey = plane.pose.linear().col(1).normalized() * s;
-        const Eigen::Vector3d n = plane.pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
+        const Eigen::Affine3d pose = section_tool.planeWorldPose(i);
+        const Eigen::Vector3d o = pose.translation();
+        const Eigen::Vector3d ex = pose.linear().col(0).normalized() * s;
+        const Eigen::Vector3d ey = pose.linear().col(1).normalized() * s;
+        const Eigen::Vector3d n = pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
         const Vector3 c[4] = { toV3(o - ex - ey), toV3(o + ex - ey), toV3(o + ex + ey), toV3(o - ex + ey) };
         const Color col = plane_colors[i];
 
@@ -5683,10 +5914,11 @@ void draw_section_preview()
     }
 
     const int gi = section_tool.gizmo_plane;
-    if (gi < 0 || gi > 1 || !section_tool.planes[gi].used)
+    const bool slab = gi == kSectionGizmoSlab;
+    if (!slab && (gi < 0 || gi > 1 || !section_tool.planes[gi].used))
         return;
 
-    Eigen::Affine3d& pose = section_tool.planes[gi].pose;
+    const Eigen::Affine3d pose = slab ? section_tool.slab_pose : section_tool.planeWorldPose(gi);
     float m[16];
     const Eigen::Matrix4f mf = pose.matrix().cast<float>();
     std::copy(mf.data(), mf.data() + 16, m);
@@ -5724,7 +5956,13 @@ void draw_section_preview()
     ImGuizmo::PopID();
 
     if (changed)
-        pose.matrix() = Eigen::Map<const Eigen::Matrix4f>(m).cast<double>();
+    {
+        const Eigen::Affine3d new_pose(Eigen::Map<const Eigen::Matrix4f>(m).cast<double>());
+        if (slab)
+            section_tool.slab_pose = new_pose;
+        else
+            section_tool.planes[gi].local_pose = section_tool.slab_pose.inverse() * new_pose;
+    }
 }
 
 // Commits a drag that is still in progress if its gizmo won't be processed
@@ -6094,6 +6332,22 @@ void display()
                 ImGui::Checkbox("Show all scans (gray)", &cp_show_all_scans);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Off: only the active scan. On: all scans as context; CP picking still uses the active scan");
+
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::InputDouble("Imported CP sigma XY [m]", &cp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Horizontal sigma of imported CPs. Google Earth imagery is typically good to a few meters");
+                if (ImGui::Button("Import CPs from KMZ/KML"))
+                {
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    if (!file_name.empty())
+                        importControlPointsFromKml(file_name);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Point placemarks (e.g. from Google Earth) become unlinked CPs; KML heights are ignored.\n"
+                        "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
             }
             ImGui::End();
         }
@@ -6111,6 +6365,30 @@ void display()
 #else
         session.ground_control_points.imgui(session.point_clouds_container);
 #endif
+
+        // Appends to the same "Ground Control Point" window GroundControlPoints::imgui() just built.
+        if (session.ground_control_points.is_imgui)
+        {
+            if (ImGui::Begin("Ground Control Point", &session.ground_control_points.is_imgui))
+            {
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::InputDouble("Imported GCP sigma XY [m]", &gcp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Horizontal sigma of imported GCPs. Google Earth imagery is typically good to a few meters");
+                if (ImGui::Button("Import GCPs from KMZ/KML"))
+                {
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    if (!file_name.empty())
+                        importGroundControlPointsFromKml(file_name);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Point placemarks (e.g. from Google Earth) become unlinked GCPs; KML heights are ignored.\n"
+                        "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
+            }
+            ImGui::End();
+        }
     }
 
     // Commits a still-running drag whose gizmo won't be processed this frame.
@@ -6438,7 +6716,7 @@ void display()
             if (ImGui::Button("Open session"))
                 openSession();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Select session to open (Ctrl+O)");
+                ImGui::SetTooltip("Select session to open (" SHORTCUT_CTRL "+O)");
 
             ImGui::SameLine();
 
@@ -6486,7 +6764,7 @@ void display()
                     if (ImGui::MenuItem("Open session"))
                         openSession();
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Replace the current session with another one (Ctrl+O)");
+                        ImGui::SetTooltip("Replace the current session with another one (" SHORTCUT_CTRL "+O)");
 
                     if (ImGui::MenuItem("Open las/laz"))
                         openLaz(fillInSession);
@@ -6526,7 +6804,7 @@ void display()
 
                 ImGui::Separator();
 
-                if (ImGui::MenuItem("Save session as", "Ctrl+S"))
+                if (ImGui::MenuItem("Save session as", SHORTCUT_CTRL "+S"))
                     saveSession();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Save changes of full session with posibility to change filename");
@@ -6534,7 +6812,7 @@ void display()
                 // ImGui::BeginDisabled(!((index_begin > 0) || (index_end <
                 // static_cast<int>(session.point_clouds_container.point_clouds.size() - 1))));
                 //{
-                if (ImGui::MenuItem("Save subsession", "Ctrl+Shift+S"))
+                if (ImGui::MenuItem("Save subsession", SHORTCUT_CTRL "+Shift+S"))
                     saveSubsession();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Save session according to selections from 'LIO segments editor' window");
@@ -7128,7 +7406,7 @@ void display()
 
             if (ImGui::BeginMenu("Tools"))
             {
-                ImGui::MenuItem("Point Cloud Alignment", "Ctrl+A", &is_pca_gui);
+                ImGui::MenuItem("Point Cloud Alignment", SHORTCUT_CTRL "+A", &is_pca_gui);
                 if (ImGui::IsItemHovered())
                 {
                     ImGui::BeginTooltip();
@@ -7142,21 +7420,22 @@ void display()
                     ImGui::EndTooltip();
                 }
                 ImGui::Separator();
-                ImGui::MenuItem("Pose Graph SLAM", "Ctrl+P", &is_pose_graph_slam);
+                ImGui::MenuItem("Pose Graph SLAM", SHORTCUT_CTRL "+P", &is_pose_graph_slam);
                 ImGui::MenuItem("Observations", nullptr, &is_manual_analisys);
 
                 ImGui::Separator();
 
-                ImGui::MenuItem("Control Points", "Ctrl+C", &session.control_points.is_imgui, !session.ground_control_points.is_imgui);
+                ImGui::MenuItem(
+                    "Control Points", SHORTCUT_CTRL "+C", &session.control_points.is_imgui, !session.ground_control_points.is_imgui);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Known reference points used to align or verify the scan");
 
                 ImGui::MenuItem(
-                    "Ground Control Points", "Ctrl+G", &session.ground_control_points.is_imgui, !session.control_points.is_imgui);
+                    "Ground Control Points", SHORTCUT_CTRL "+G", &session.ground_control_points.is_imgui, !session.control_points.is_imgui);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Accurate real-world points used to georeference the scan");
 
-                ImGui::MenuItem("Manual Loop Closure", "Ctrl+L", &is_loop_closure_gui, !is_lio_segments_gui);
+                ImGui::MenuItem("Manual Loop Closure", SHORTCUT_CTRL "+L", &is_loop_closure_gui, !is_lio_segments_gui);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Manually connect overlapping scan sections");
 
@@ -7165,7 +7444,7 @@ void display()
                     ImGui::SetTooltip("Detect loop closure candidates from CAMERA_0 images (fbow); review before adding edges");
 
                 ImGui::Separator();
-                ImGui::MenuItem("LIO segments editor", "Ctrl+E", &is_lio_segments_gui, !is_loop_closure_gui);
+                ImGui::MenuItem("LIO segments editor", SHORTCUT_CTRL "+E", &is_lio_segments_gui, !is_loop_closure_gui);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Manually adjust or review Lidar Inertial Odometry trajectory segments");
 
@@ -7174,7 +7453,7 @@ void display()
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Define new coordinate frame from 3 picked points and transform all clouds");
 
-                ImGui::MenuItem("Measure distance", "Ctrl+M", &is_measure_gui);
+                ImGui::MenuItem("Measure distance", SHORTCUT_CTRL "+M", &is_measure_gui);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Pick 2 points on the point cloud and measure the distance between them");
 
@@ -7346,7 +7625,7 @@ void display()
                     if (ImGui::MenuItem("> Solid", nullptr, (csPointCloud == CS_SOLID)))
                         csPointCloud = CS_SOLID;
 
-                    if (ImGui::MenuItem("> Random per segment", "Ctrl+R", (csPointCloud == CS_RANDOM)))
+                    if (ImGui::MenuItem("> Random per segment", SHORTCUT_CTRL "+R", (csPointCloud == CS_RANDOM)))
                     {
                         csPointCloud = CS_RANDOM;
 
@@ -8946,10 +9225,10 @@ int main(int argc, char* argv[])
             if (wheelMove != 0.0f)
                 wheel(0, wheelMove > 0.0f ? 1 : -1, mx, my);
 
-            // Drag & drop a session file (*.mjs/*.json) or one or more e57 file(s) onto the window to load
-            // them. raylib's GLFW backend surfaces OS drag & drop the same way on Windows, Linux and macOS,
-            // so no platform-specific code is needed here. loadDroppedFiles() reports unsupported drops via
-            // a message box instead of silently ignoring them.
+            // Drag & drop a session file (*.mjs/*.json), one or more e57 file(s), or KMZ/KML file(s) (GCPs, or CPs
+            // with the Control Point window open, into the loaded session) onto the window to load them. raylib's GLFW backend surfaces OS
+            // drag & drop the same way on Windows, Linux and macOS, so no platform-specific code is needed here. loadDroppedFiles() reports
+            // unsupported drops via a message box instead of silently ignoring them.
             if (IsFileDropped())
             {
                 FilePathList dropped_files = LoadDroppedFiles();

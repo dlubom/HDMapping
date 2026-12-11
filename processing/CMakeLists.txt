@@ -56,11 +56,15 @@ add_library(processing_step1_engine STATIC
     "${_step1_dir}/lidar_odometry_utils.cpp"
     "${_step1_dir}/lidar_odometry_utils_optimizers.cpp"
     "${_step1_dir}/points_global_spill.cpp"
+    "${_step1_dir}/output_folders.cpp"
+    "${PROJECT_SOURCE_DIR}/recording_sources/laz_csv_source.cpp"
+    "${PROJECT_SOURCE_DIR}/recording_sources/recording_source_factory.cpp"
     "${_step1_dir}/raw_cloud_loader.cpp"
     "${_step1_dir}/toml_io.cpp")
 target_compile_definitions(processing_step1_engine PRIVATE UTL_PROFILER_DISABLE)
 target_compile_definitions(processing_step1_engine PUBLIC WITH_GUI=0)
 target_include_directories(processing_step1_engine SYSTEM PUBLIC
+    "${PROJECT_SOURCE_DIR}/recording_sources"
     "${PROJECT_SOURCE_DIR}/core/include" "${PROJECT_SOURCE_DIR}/shared/include"
     "${EIGEN3_INCLUDE_DIR}" "${THIRDPARTY_DIRECTORY}" "${THIRDPARTY_DIRECTORY}/tomlplusplus/include"
     "${THIRDPARTY_DIRECTORY}/observation_equations/codes" "${THIRDPARTY_DIRECTORY}/vqf/vqf/cpp"

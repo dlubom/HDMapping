@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 
@@ -71,8 +72,10 @@ namespace HDMapping::Processing
             std::ranges::copy(name, storage);
         }
 
-        int index(const json& v)
+        int index(const json& v, bool allow_unlinked = false)
         {
+            if (allow_unlinked && v.is_number_integer() && !v.is_number_unsigned() && v.get<std::int64_t>() == -1)
+                return -1;
             if (!v.is_number_integer() || v.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
                 throw std::invalid_argument("Point associations require zero-based integer indices");
             return v.get<int>();
@@ -116,7 +119,7 @@ namespace HDMapping::Processing
         {
             checkKeys(value, { "name", "scan_index", "local_m", "target_m", "sigma_m", "is_z_0" });
             setName(point.name, value);
-            point.index_to_pose = index(value.at("scan_index"));
+            point.index_to_pose = index(value.at("scan_index"), true);
             const auto [lx, ly, lz] = coordinates(value.at("local_m"));
             const auto [x, y, z] = coordinates(value.at("target_m"));
             const auto [sx, sy, sz] = coordinates(value.at("sigma_m"));
@@ -138,8 +141,8 @@ namespace HDMapping::Processing
         {
             checkKeys(value, { "name", "scan_index", "trajectory_index", "target_m", "sigma_m", "lidar_height_m" });
             setName(point.name, value);
-            point.index_to_node_inner = index(value.at("scan_index"));
-            point.index_to_node_outer = index(value.at("trajectory_index"));
+            point.index_to_node_inner = index(value.at("scan_index"), true);
+            point.index_to_node_outer = index(value.at("trajectory_index"), true);
             const auto [x, y, z] = coordinates(value.at("target_m"));
             const auto [sx, sy, sz] = coordinates(value.at("sigma_m"));
             point.x = x;
@@ -309,16 +312,19 @@ namespace HDMapping::Processing
     std::vector<OperationDescriptor> DescribeStep2Georeference()
     {
         const json integer{ { "type", "integer" }, { "minimum", 0 } };
+        const json association{ { "type", "integer" },
+                                { "minimum", -1 },
+                                { "description", "Zero-based index or -1 if unlinked. Both GCP indices must be -1 when unlinked." } };
         const json text{ { "type", "string" } };
         const json scalar{ { "type", "number" } };
         const json flag{ { "type", "boolean" } };
         const json vector{
             { "type", "array" }, { "items", scalar }, { "minItems", 3 }, { "maxItems", 3 }, { "description", "Ordered X, Y, Z in metres" }
         };
-        const json cp{ { "name", text },       { "scan_index", integer }, { "local_m", vector },
-                       { "target_m", vector }, { "sigma_m", vector },     { "is_z_0", flag } };
-        const json gcp{ { "name", text },       { "scan_index", integer }, { "trajectory_index", integer },
-                        { "target_m", vector }, { "sigma_m", vector },     { "lidar_height_m", scalar } };
+        const json cp{ { "name", text },       { "scan_index", association }, { "local_m", vector },
+                       { "target_m", vector }, { "sigma_m", vector },         { "is_z_0", flag } };
+        const json gcp{ { "name", text },       { "scan_index", association }, { "trajectory_index", association },
+                        { "target_m", vector }, { "sigma_m", vector },         { "lidar_height_m", scalar } };
         const auto scope = object({ { "point_index", integer } }, { "point_index" });
         const json result{ { "type", "object" }, { "description", "Published native Step 2 session and its target revision" } };
         std::vector<OperationDescriptor> operations;

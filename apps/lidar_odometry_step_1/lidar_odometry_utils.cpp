@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <regex>
+#include <system_error>
 #include <tbb/parallel_for_each.h>
 #include <tbb/parallel_invoke.h>
 
@@ -515,6 +516,9 @@ std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector
                 myfile.close();
             }
         }
+    } catch (const std::system_error&)
+    {
+        throw; // the file could not be read (e.g. a network or cloud drive failed): stop rather than lose its IMU data
     } catch (const std::exception& e)
     {
         if (validate)
@@ -524,6 +528,54 @@ std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector
     }
 
     return all_data;
+}
+
+std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> average_imu_to_rate(
+    const std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>>& imu, double target_rate_hz)
+{
+    if (target_rate_hz <= 0.0 || imu.empty())
+        return imu;
+
+    const double t0 = std::get<0>(imu.front()).first;
+    const auto bin_of = [&](size_t i)
+    {
+        return static_cast<int64_t>(std::floor((std::get<0>(imu[i]).first - t0) * target_rate_hz));
+    };
+
+    std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> averaged;
+    averaged.reserve(imu.size());
+    for (size_t begin = 0; begin < imu.size();)
+    {
+        const int64_t bin = bin_of(begin);
+        size_t end = begin + 1;
+        while (end < imu.size() && bin_of(end) == bin)
+            end++;
+
+        Eigen::Vector3d gyr_sum = Eigen::Vector3d::Zero();
+        Eigen::Vector3d acc_sum = Eigen::Vector3d::Zero();
+        for (size_t i = begin; i < end; i++)
+        {
+            gyr_sum += std::get<1>(imu[i]).cast<double>();
+            acc_sum += std::get<2>(imu[i]).cast<double>();
+        }
+        // stamped with the last sample: step 1 applies each reading over the interval that ends at its timestamp, so
+        // the bin's mean time would put the orientation half a bin ahead (2.4 ms at 207 Hz)
+        const double n = static_cast<double>(end - begin);
+        averaged.emplace_back(std::get<0>(imu[end - 1]), (gyr_sum / n).cast<float>(), (acc_sum / n).cast<float>());
+        begin = end;
+    }
+    return averaged;
+}
+
+void rotate_imu(
+    std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>>& imu, const Eigen::Quaterniond& imu_to_lidar)
+{
+    const Eigen::Matrix3d rotation = imu_to_lidar.normalized().toRotationMatrix();
+    for (auto& [timestamps, gyr, acc] : imu)
+    {
+        gyr = (rotation * gyr.cast<double>()).cast<float>();
+        acc = (rotation * acc.cast<double>()).cast<float>();
+    }
 }
 
 namespace
@@ -703,6 +755,79 @@ std::vector<LidarGap> find_lidar_gaps(const std::vector<Point3Di>& points, doubl
         }
     }
     return gaps;
+}
+
+StationaryMode parse_stationary_mode(const std::string& mode)
+{
+    if (mode == "merge")
+        return StationaryMode::Merge;
+    if (mode == "skip_map_update")
+        return StationaryMode::SkipMapUpdate;
+    return StationaryMode::Off;
+}
+
+std::vector<NodeRange> plan_nodes(
+    const std::vector<double>& pose_times,
+    size_t chunk_size,
+    const std::vector<std::pair<double, double>>& rest_segments,
+    double min_duration_s,
+    bool merge)
+{
+    std::vector<NodeRange> nodes;
+    if (chunk_size == 0)
+        return nodes;
+    const size_t n_chunks = pose_times.size() / chunk_size;
+    if (n_chunks == 0)
+        return nodes;
+
+    // [first, last] chunk of each merged stretch, ascending
+    struct Merge
+    {
+        size_t first;
+        size_t last;
+        int segment;
+    };
+    std::vector<Merge> merges;
+    for (size_t s = 0; s < rest_segments.size(); s++)
+    {
+        const double t_start = std::max(rest_segments[s].first, pose_times.front());
+        const double t_end = rest_segments[s].second;
+        if (t_end - t_start < min_duration_s)
+            continue;
+
+        size_t first = 0;
+        while (first < n_chunks && pose_times[first * chunk_size] < t_start)
+            first++;
+        size_t end = first; // one past the last chunk inside the stretch
+        while (end < n_chunks && pose_times[(end + 1) * chunk_size - 1] <= t_end)
+            end++;
+        if (end < first + 2)
+            continue;
+        if (!merges.empty() && first <= merges.back().last)
+            continue;
+        merges.push_back({ first, end - 1, static_cast<int>(s) });
+    }
+
+    size_t next_merge = 0;
+    for (size_t c = 0; c < n_chunks;)
+    {
+        if (next_merge < merges.size() && merges[next_merge].first == c)
+        {
+            const Merge& m = merges[next_merge++];
+            if (merge)
+                nodes.push_back({ m.first * chunk_size, (m.last + 1) * chunk_size, m.segment });
+            else
+                for (size_t k = m.first; k <= m.last; k++)
+                    nodes.push_back({ k * chunk_size, (k + 1) * chunk_size, m.segment });
+            c = m.last + 1;
+        }
+        else
+        {
+            nodes.push_back({ c * chunk_size, (c + 1) * chunk_size, -1 });
+            c++;
+        }
+    }
+    return nodes;
 }
 
 std::unordered_map<int, std::string> MLvxCalib::GetIdToSnMapping(const std::string& filename)

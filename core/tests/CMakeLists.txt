@@ -5,7 +5,10 @@ project(hdmapping_core_tests)
 # Unit tests for core/ (core_no_gui, the GUI-less build of the core library).
 # Uses doctest, same as shared/tests.
 add_executable(hdmapping_core_tests
+    test_imu_rest_detection.cpp
     test_pair_wise_icp.cpp
+    test_instrument_offset.cpp
+    test_kml_placemarks.cpp
 )
 
 target_include_directories(hdmapping_core_tests PRIVATE

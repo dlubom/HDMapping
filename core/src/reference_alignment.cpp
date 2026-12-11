@@ -25,11 +25,6 @@ namespace HDMapping
             Eigen::Vector3d weight;
         };
 
-        bool validIndex(int index, std::size_t size)
-        {
-            return index >= 0 && static_cast<std::size_t>(index) < size;
-        }
-
         bool validSigma(double sigma)
         {
             return sigma > 0.0 && std::isfinite(sigma) && std::isfinite(1.0 / (sigma * sigma)) && 1.0 / (sigma * sigma) > 0.0;
@@ -141,7 +136,7 @@ namespace HDMapping
 
     const char* CheckControlPoint(const PointClouds& clouds, const ControlPoint& point)
     {
-        if (!validIndex(point.index_to_pose, clouds.point_clouds.size()))
+        if (!is_unlinked(point) && !is_linked(point, clouds))
             return "CP pose index is out of range";
         if (!Eigen::Vector3d(point.x_source_local, point.y_source_local, point.z_source_local).allFinite() ||
             !Eigen::Vector3d(point.x_target_global, point.y_target_global, point.z_target_global).allFinite() ||
@@ -152,8 +147,7 @@ namespace HDMapping
 
     const char* CheckGroundControlPoint(const PointClouds& clouds, const GroundControlPoint& point)
     {
-        if (!validIndex(point.index_to_node_inner, clouds.point_clouds.size()) ||
-            !validIndex(point.index_to_node_outer, clouds.point_clouds[point.index_to_node_inner].local_trajectory.size()))
+        if (!is_unlinked(point) && !is_linked(point, clouds))
             return "GCP scan or trajectory node index is out of range";
         if (!Eigen::Vector3d(point.x, point.y, point.z + point.lidar_height_above_ground).allFinite() || !validSigma(point.sigma_x) ||
             !validSigma(point.sigma_y) || !validSigma(point.sigma_z))
@@ -167,6 +161,8 @@ namespace HDMapping
         observations.reserve(points.size());
         for (const auto& point : points)
         {
+            if (is_unlinked(point))
+                continue;
             if (CheckControlPoint(clouds, point))
                 return false;
             const Eigen::Vector3d local(point.x_source_local, point.y_source_local, point.z_source_local);
@@ -184,6 +180,8 @@ namespace HDMapping
         observations.reserve(points.size());
         for (const auto& point : points)
         {
+            if (is_unlinked(point))
+                continue;
             if (CheckGroundControlPoint(clouds, point))
                 return false;
             const auto& scan = clouds.point_clouds[point.index_to_node_inner];

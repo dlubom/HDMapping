@@ -177,6 +177,8 @@ namespace
         worker.intermediate_trajectory_timestamps = row.at("timestamps").get<std::vector<std::pair<double, double>>>();
         worker.imu_prediction_vector = matrix<Eigen::Vector3d>(row.at("prediction_vector"));
         worker.show = row.at("selected").get<bool>();
+        worker.stationary = row.value("stationary", false);
+        worker.skip_map_update = row.value("skip_map_update", false);
         for (const auto& a : row.at("angles"))
             worker.imu_om_fi_ka.push_back(matrix<Eigen::Vector3d>(a));
         for (const auto& sample : row.at("imu"))
@@ -257,7 +259,9 @@ proc::CaptureResult OdometryCapture::Materialize(const fs::path& directory, proc
                   { "prediction", poses(worker.intermediate_trajectory_prediction) },
                   { "timestamps", worker.intermediate_trajectory_timestamps },
                   { "prediction_vector", coefficients(worker.imu_prediction_vector) },
-                  { "selected", worker.show } };
+                  { "selected", worker.show },
+                  { "stationary", worker.stationary },
+                  { "skip_map_update", worker.skip_map_update } };
         auto angles = json::array();
         for (const auto& a : worker.imu_om_fi_ka)
             angles.push_back(coefficients(a));
@@ -271,7 +275,8 @@ proc::CaptureResult OdometryCapture::Materialize(const fs::path& directory, proc
                                             std::pair{ worker.original_points_to_save_cache_file_name, "export.points" } })
             if (!source.empty())
             {
-                fs::copy_file(source, chunk / leaf);
+                if (!proc::CopyStep1Input(source, chunk / leaf, context.stop))
+                    return cancelled();
                 row[leaf] = leaf;
             }
         std::ofstream stream(chunk / "worker.json", std::ios::binary);
@@ -292,9 +297,14 @@ proc::CaptureResult OdometryCapture::Materialize(const fs::path& directory, proc
                 return cancelled();
         }
     }
+    auto stationary_segments = json::array();
+    for (const auto& segment : params_.stationary_segments)
+        stationary_segments.push_back(
+            { { "t_start", segment.t_start }, { "t_end", segment.t_end }, { "workers", segment.worker_indices } });
     std::ofstream out(directory / "odometry.json", std::ios::binary);
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out << json{ { "chunks", chunks },
+                 { "stationary_segments", stationary_segments },
                  { "transform", coefficients(params_.m_g.matrix()) },
                  { "gyro_bias_dps", coefficients(params_.estimated_gyro_bias_dps) },
                  { "consecutive_distance", params_.consecutive_distance },
@@ -433,7 +443,28 @@ std::optional<proc::OperationError> RestoreOdometry(
         if (context.stop.stop_requested())
             return cancelled();
 
+        const auto stationary = data.value("stationary_segments", json::array());
+        if (!stationary.is_array())
+            throw std::invalid_argument("Invalid stationary segments in odometry snapshot");
+        std::vector<StationarySegment> segments;
+        for (const auto& row : stationary)
+        {
+            StationarySegment segment{ row.at("t_start").get<double>(),
+                                       row.at("t_end").get<double>(),
+                                       row.at("workers").get<std::vector<int>>() };
+            if (!std::isfinite(segment.t_start) || !std::isfinite(segment.t_end) || segment.t_end < segment.t_start ||
+                std::ranges::any_of(
+                    segment.worker_indices,
+                    [&](int i)
+                    {
+                        return i < 0 || static_cast<size_t>(i) >= restored.size();
+                    }))
+                throw std::invalid_argument("Invalid stationary segment in odometry snapshot");
+            segments.push_back(std::move(segment));
+        }
+
         workers = std::move(restored);
+        params.stationary_segments = std::move(segments);
         params.initial_points = std::move(initial);
         params.reference_points = std::move(reference);
         params.buckets_indoor = std::move(indoor);
