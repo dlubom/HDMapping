@@ -1,0 +1,5 @@
+numpy==2.4.4
+scipy==1.17.1
+laspy==2.6.1
+lazrs==0.7.0
+py-cpuinfo==9.0.0

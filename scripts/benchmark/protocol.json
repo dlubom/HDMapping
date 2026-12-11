@@ -1,0 +1,16 @@
+{
+  "product_base": "6fad6ef34a3fc10b34c058e9dfef6c684472b66b",
+  "record": "21318128",
+  "md5": {
+    "calibration-room":"f965681f362701e48b4631e95e54bd10",
+    "flat-room":"b698db851aba5abfc0e5f63bd424bfa9",
+    "underground-garage":"09da4a85a01d406ae97a3b651d6d8cd2",
+    "long-corridor":"aebeeab1f6805dd03b821ea33e2d375a",
+    "outdoor-urk":"e747e46e39ce18cdec25e818b9dde813"
+  },
+  "step2":{"threads":2,"voxel":0.35,"methods":{"icp":3,"ndt":6,"plane":3,"pgslam":6},"isolated_clouds":8},
+  "step3":{"iterations":100,"voxel":0.35,"sigma_m":0.01,"sigma_deg":0.1},
+  "pairs":[[2,42],[10,13],[37,35]],
+  "holdouts":["long-corridor","underground-garage","outdoor-urk"],
+  "budget_min":10000,"job_min":300,"hard_min":330,"minimum_gain":0.03,"confirmations":3
+}

@@ -845,7 +845,15 @@ bool optimize(std::vector<Session>& sessions, const std::vector<Edge>& edges, Ta
 
         Eigen::SimplicialCholesky<Eigen::SparseMatrix<double>> solver(AtPA);
 
+#ifdef HD_BENCHMARK
+        if (solver.info() != Eigen::Success)
+            return false;
+#endif
         Eigen::SparseMatrix<double> x = solver.solve(AtPB);
+#ifdef HD_BENCHMARK
+        if (solver.info() != Eigen::Success)
+            return false;
+#endif
 
         std::vector<double> h_x;
 
@@ -883,8 +891,12 @@ bool optimize(std::vector<Session>& sessions, const std::vector<Edge>& edges, Ta
         {
             std::cout << "optimizing with tait bryan FAILED" << std::endl;
             std::cout << "h_x.size(): " << h_x.size() << " should be: " << 6 * poses.size() << std::endl;
+#ifdef HD_BENCHMARK
+            return false;
+#else
             is_ok = false;
             break;
+#endif
         }
 
         if (is_ok)

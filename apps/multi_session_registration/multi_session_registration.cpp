@@ -1797,7 +1797,10 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
 
     project_file_name = file_name;
     std::string newTitle = winTitle + " - " + truncPath(file_name);
-    SetWindowTitle(newTitle.c_str());
+#ifdef HD_BENCHMARK
+    if (IsWindowReady())
+#endif
+        SetWindowTitle(newTitle.c_str());
 
     loaded_sessions = false;
     time_stamp_offset = 0.0;
@@ -4418,10 +4421,32 @@ void mouse(int glut_button, int state, int x, int y)
     }
 }
 
+#ifdef HD_BENCHMARK
+#include "../../scripts/benchmark/step3.h"
+#endif
+
 int main(int argc, char* argv[])
 {
     try
     {
+#ifdef HD_BENCHMARK
+        if (argc >= 2 && std::string(argv[1]) == "--benchmark")
+        {
+            if (argc != 3)
+                return 1;
+            try
+            {
+                const auto cfg = nlohmann::json::parse(std::ifstream(argv[2]));
+                if (!loadProject(cfg.at("input").get<std::string>(), project_settings))
+                    return 1;
+                return benchmark::registerProject(cfg, project_settings.session_file_names, edges);
+            } catch (const std::exception& e)
+            {
+                std::cerr << e.what() << std::endl;
+                return 1;
+            }
+        }
+#endif
         if (checkClHelp(argc, argv))
         {
             std::cout << winTitle << "\n\n"
