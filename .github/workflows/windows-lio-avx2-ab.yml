@@ -1,0 +1,85 @@
+name: Windows LIO AVX2 A/B
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/windows-lio-avx2-ab.yml'
+      - 'scripts/windows_lio_avx2_ab.py'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: MSVC Release GENERIC vs AVX2 (A-B-B-A)
+    if: github.repository == 'dlubom/HDMapping' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/windows-lio-avx2-ab'
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Confirm runner AVX2 support
+        run: python scripts/windows_lio_avx2_ab.py runner
+
+      - name: Install CMake 4.0 as in Windows release CI
+        run: |
+          choco install cmake --version=4.0.0 -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          refreshenv
+          cmake --version
+
+      - name: Restore the LIO regression archive
+        id: dataset
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/lio-dataset/calibration-room.7z
+          key: humanoid-lio-calibration-room-f965681f362701e48b4631e95e54bd10
+
+      - name: Download the LIO regression archive
+        if: steps.dataset.outputs.cache-hit != 'true'
+        run: |
+          $dataset = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP lio-dataset)
+          curl.exe -fsSL --retry 5 --retry-delay 10 -o (Join-Path $dataset.FullName calibration-room.7z) `
+            https://zenodo.org/api/records/21318128/files/calibration-room.7z/content
+
+      - name: Build A with MSVC GENERIC
+        run: python scripts/windows_lio_avx2_ab.py build A
+
+      - name: Build B with MSVC GENERIC and /arch:AVX2
+        run: python scripts/windows_lio_avx2_ab.py build B
+
+      - name: Regression 1 (A)
+        run: python scripts/windows_lio_avx2_ab.py run 1-A
+
+      - name: Regression 2 (B)
+        run: python scripts/windows_lio_avx2_ab.py run 2-B
+
+      - name: Regression 3 (B)
+        run: python scripts/windows_lio_avx2_ab.py run 3-B
+
+      - name: Regression 4 (A)
+        run: python scripts/windows_lio_avx2_ab.py run 4-A
+
+      - name: Compare all trajectories and timings
+        run: python scripts/windows_lio_avx2_ab.py summarize
+
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-lio-avx2-ab
+          path: ${{ runner.temp }}/lio-avx2/artifacts/
+          if-no-files-found: error
