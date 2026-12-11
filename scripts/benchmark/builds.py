@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import stat
 import zipfile
 
 from fixtures import HERE
@@ -44,6 +45,14 @@ EXPERIMENTS = {
     },
 }
 OS = {"win": "Windows", "linux": "Linux", "mac": "macOS", "deb": "Linux"}
+
+
+def retry_readonly(remove, path, error):
+    """Retry removal of read-only Git pack files in disposable Windows builds."""
+    if not isinstance(error, PermissionError) or os.path.islink(path):
+        raise error
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    remove(path)
 
 
 def supported(platform, variant, features, cpu):

@@ -265,3 +265,41 @@ class Coverage(unittest.TestCase):
             write(src / "plan.json", dict(attempt="1", jobs=[], deferred=[]))
             with self.assertRaises(ValueError):
                 reduce("survey", src, Path(d) / "report")
+
+
+class Restart(unittest.TestCase):
+    def test_prior_run_is_charged_without_importing_results(self):
+        from unittest.mock import patch
+
+        from campaign import reduce
+        from measurements import read
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch("campaign.SPEC", dict(budget_min=10000, previous_runs={"test": 235}, job_min=300, hard_min=330)),
+        ):
+            reduce("pilot", Path(d) / "empty", Path(d) / "plan")
+            p = read(Path(d) / "plan/plan.json")
+            self.assertEqual(p["spent"], 235)
+            self.assertEqual(p["remaining"], 9695)
+
+
+class Report(unittest.TestCase):
+    def test_surface_pose_changes_within_spread(self):
+        with tempfile.TemporaryDirectory() as d:
+            row = dict(
+                id="aa",
+                cpu="M2",
+                platform="mac",
+                group="E00",
+                stage="pilot",
+                ref="base",
+                variant="base",
+                quality="identical",
+                pairs=[dict(delta={"graph": dict(max_mm=0.00027, max_deg=0.000033, exact=False)})],
+            )
+            render([row], [], Path(d))
+            result = (Path(d) / "summary.md").read_text()
+            self.assertIn("within A/A", result)
+            self.assertIn("0.00027", result)
+            self.assertIn("3.3e-05", result)

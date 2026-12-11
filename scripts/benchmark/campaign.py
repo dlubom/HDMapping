@@ -234,7 +234,8 @@ def reduce(stage, source, dest):
         if row["id"] in uploads and uploads[row["id"]]:
             row["upload_s"] = uploads[row["id"]]
     # Reserve all six reducers and empty matrix placeholders up front.
-    spent = max(actual, spent)
+    prior = SPEC.get("previous_runs", {})
+    spent = max(actual, spent) + sum(prior.values())
     remaining = max(0, SPEC["budget_min"] - spent - 70)
     jobs, deferred = schedule(stage, rows, remaining)
     write(
@@ -246,6 +247,7 @@ def reduce(stage, source, dest):
             deferred=deferred,
             spent=spent,
             elapsed_minutes=actual,
+            previous_runs=prior,
             remaining=remaining,
         ),
     )

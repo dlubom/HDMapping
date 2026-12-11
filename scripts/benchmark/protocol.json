@@ -12,5 +12,6 @@
   "step3":{"iterations":100,"voxel":0.35,"sigma_m":0.01,"sigma_deg":0.1},
   "pairs":[[2,42],[10,13],[37,35]],
   "holdouts":["long-corridor","underground-garage","outdoor-urk"],
+  "previous_runs":{"48873422915":275},
   "budget_min":10000,"job_min":300,"hard_min":330,"minimum_gain":0.03,"confirmations":3
 }

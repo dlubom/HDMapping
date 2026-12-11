@@ -37,6 +37,11 @@ runs:
     - if: runner.os == 'macOS'
       shell: bash
       run: brew install cmake opencv tbb create-dmg ninja
+    - uses: actions/cache/restore@v4
+      if: inputs.stage != 'validate'
+      with:
+        path: ${{ runner.temp }}/lio-dataset/calibration-room.7z
+        key: humanoid-lio-calibration-room-f965681f362701e48b4631e95e54bd10
     - uses: actions/download-artifact@v4
       if: inputs.stage != 'pilot' && inputs.stage != 'validate'
       with:

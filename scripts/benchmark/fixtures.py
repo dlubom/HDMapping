@@ -1,6 +1,7 @@
 """Reproduce the two-session reference project from an unmodified Step 1 pair."""
 
 import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,6 +21,10 @@ def unpack(parent, name):
     root = parent / name
     archive = parent / (name + ".7z")
     parent.mkdir(exist_ok=True, parents=True)
+    if not archive.exists() and name == "calibration-room" and os.getenv("RUNNER_TEMP"):
+        cache = Path(os.environ["RUNNER_TEMP"]) / "lio-dataset" / archive.name
+        if cache.is_file():
+            shutil.copyfile(cache, archive)
     if not archive.exists():
         url = f"https://zenodo.org/api/records/{SPEC['record']}/files/{archive.name}/content"
         subprocess.run(["curl", "-fsSL", "--retry", "5", "-o", str(archive), url], check=True)

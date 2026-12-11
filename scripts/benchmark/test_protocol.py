@@ -105,3 +105,37 @@ class Package(unittest.TestCase):
         check_deb("data.tar.zst\ncontrol.tar.gz", "compress")
         with self.assertRaises(ValueError):
             check_deb("data.tar.gz\ncontrol.tar.zst", "compress")
+
+
+class DisposableBuild(unittest.TestCase):
+    def test_windows_git_pack_attribute_is_repaired_only_on_permission_error(self):
+        import stat
+
+        from builds import retry_readonly
+
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / "pack.idx"
+            target.write_bytes(b"index")
+            target.chmod(stat.S_IREAD)
+            with self.assertRaises(FileNotFoundError):
+                retry_readonly(Path.unlink, target, FileNotFoundError())
+
+            def unlink(path):
+                self.assertTrue(path.stat().st_mode & stat.S_IWRITE)
+                path.unlink()
+
+            retry_readonly(unlink, target, PermissionError("Access denied"))
+            self.assertFalse(target.exists())
+
+    def test_corrupt_cached_archive_cannot_reach_extraction(self):
+        from unittest.mock import patch
+
+        from fixtures import unpack
+
+        with tempfile.TemporaryDirectory() as d, patch("fixtures.subprocess.run") as cmd:
+            base = Path(d)
+            (base / "lio-dataset").mkdir()
+            (base / "lio-dataset/calibration-room.7z").write_bytes(b"bad")
+            with patch.dict("os.environ", {"RUNNER_TEMP": str(base)}), self.assertRaises(ValueError):
+                unpack(base / "inputs", "calibration-room")
+            cmd.assert_not_called()

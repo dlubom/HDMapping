@@ -205,4 +205,3 @@ def validate_extra(binary, inputs, out, work, record, name):
         record["stages"][name], _ = odometry(binary, raw, out, name)
         write(out / "run.json", record)
     shutil.rmtree(root)
-    (inputs / (name + ".7z")).unlink()

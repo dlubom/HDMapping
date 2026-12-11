@@ -14,7 +14,7 @@ from pathlib import Path
 
 import cpuinfo
 from analysis_report import evaluate
-from builds import OS, ROOT, package, prepare, supported
+from builds import OS, ROOT, package, prepare, retry_readonly, supported
 from fixtures import HERE, SPEC, unpack
 from measurements import sha, write
 from pipeline import command, executable, run_chain, validate_extra
@@ -67,7 +67,7 @@ def one(spec, variant, path, inputs, seed, golden, record, first):
             record["binary_sha"] = [sha(executable(binary, i)) for i in [1, 2, 3]]
             write(path / "run.json", record)
             if p != "linux":
-                shutil.rmtree(build)
+                shutil.rmtree(build, onexc=retry_readonly)
             if spec["stage"] == "validate":
                 validate_extra(binary, inputs, path, work, record, spec["dataset"])
             else:
@@ -75,7 +75,7 @@ def one(spec, variant, path, inputs, seed, golden, record, first):
         record["ok"] = True
     finally:
         if build.exists():
-            shutil.rmtree(build)
+            shutil.rmtree(build, onexc=retry_readonly)
         if variant == "pgo" and (ROOT / "profiles").exists():
             shutil.rmtree(ROOT / "profiles")
 
@@ -112,6 +112,7 @@ def execute(spec, out, scratch, seed):
             record["quality"] = "unsupported"
             return record
         if spec["stage"] != "validate":
+            record["cached_archive"] = (Path(os.environ["RUNNER_TEMP"]) / "lio-dataset/calibration-room.7z").is_file()
             unpack(inputs, "calibration-room")
             (inputs / "calibration-room.7z").unlink()
             # TLS-derived tracks are retained. The source point cloud is not an application input.
@@ -167,7 +168,7 @@ def execute(spec, out, scratch, seed):
         return record
     finally:
         record["charged"] = max(1, math.ceil((time.time() - float(os.environ["JOB_STARTED"])) / 60)) + 3
-        write(out / "digests.json", {str(f.relative_to(out)): sha(f) for f in out.rglob("*") if f.is_file()})
+        write(out / "digests.json", {f.relative_to(out).as_posix(): sha(f) for f in out.rglob("*") if f.is_file()})
         write(ROOT / "summary/result.json", record)
         write(out / "result.json", record)
         print(f"{spec['id']}: {record['quality']}", flush=True)

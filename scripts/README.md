@@ -112,7 +112,8 @@ A missing pilot gets one retry during the survey. A second absence blocks that p
 Only rerun a whole campaign. Partial reruns cannot reuse earlier states. Job results and seeds are
 scoped by attempt. A full rerun uses the same revision and counts towards the budget. Before retrying, check the remaining envelope
 against the **entire** cost of repeated and downstream jobs. Never mix revisions, attempts of one pair,
-or regenerated fixtures. A new label event starts a new budget and requires a new decision.
+or regenerated fixtures. Before starting a replacement campaign on a new SHA, stop its predecessor and charge the elapsed minutes
+of that run in `protocol.json` under `previous_runs` keyed by run ID. Its observations stay separate.
 Keep an incomplete report when the budget or fixture lifetime is exhausted.
 
 | Checkpoint | Action and evidence | Gate |
@@ -141,7 +142,8 @@ CPack and the deploy ZIP. Ubuntu 24.04 x64 uses GCC GENERIC from the build tree.
 the Ubuntu package job with system libraries, AUTO and the extracted DEB. Apple Silicon uses Apple Clang
 AUTO, Homebrew TBB, the directory bundle and a mounted DMG. Benchmark binaries are disposable.
 Separate clocks cover setup, input preparation, configuration, build including link, tests, packaging,
-upload and application processes. Build directories start empty. OS caches can be warm.
+upload and application processes. Only the compressed calibration-room archive can be restored from the existing regression cache.
+Each job verifies its checksum before extraction. Build directories start empty. OS caches can be warm.
 Time to package adds configuration, build, any PGO training and packaging. For ordinary Ubuntu the endpoint
 is the built product. Postprocessing, integrity checks, downloads and data copies are outside application time.
 
@@ -202,6 +204,7 @@ Full-chain time sums Step 1 and ICP for both full trials plus Step 3 once. Do no
 * `measurements.py` checks identity and finite rigid poses in the original frame. Any different TUM bytes
   trigger review even below the upstream limit. An RMSE above 1 mm is a regression. Trial 2 and holdouts
   are compared to their own paired controls. Registration changes must stay within the E00 envelope.
+  The report marks nonzero registration differences inside this envelope as `within A/A`.
   E00 spread above 1 mm or 0.01 degrees, or a changed baseline, blocks promotion. Never widen a limit.
 * Review `blind.json` before opening `key.json` and named build logs. These are stored together after
   automated scoring. This is a review convention, not access control. To verify an extracted packet run

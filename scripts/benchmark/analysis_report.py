@@ -201,6 +201,18 @@ def evaluate(paths, runs, limits, pilot):
 
 def render(rows, waiting, dest):
     dest.mkdir(exist_ok=True, parents=True)
+
+    def registration_summary(row):
+        poses = [(key, v) for pair in row.get("pairs", []) for key, v in pair["delta"].items() if "exact" in v]
+        if not poses:
+            return dict(verdict=row["quality"], pose_delta="—")
+        changed = any(not v["exact"] for _, v in poses)
+        mm = max(v["max_mm"] for _, v in poses)
+        deg = max(v["max_deg"] for _, v in poses)
+        label = "within A/A" if changed and row["quality"] == "identical" else row["quality"]
+        return dict(verdict=label, pose_delta=f"{mm:.6g} mm / {deg:.6g}°")
+
+    rows = [dict(row, **registration_summary(row)) for row in rows]
     stats = rankings(rows)
     wins = choose(rows)
     best = {}
@@ -214,15 +226,19 @@ def render(rows, waiting, dest):
         "",
         f"Jobs recorded {len(rows)} · deferred or missing {len(waiting)}",
         "",
-        "|Platform|Experiment|Candidate vs control|Quality|Pipeline gain|Worst ATE, mm|",
-        "|---|---|---|---|---:|---:|",
+        "|Platform|Experiment|Candidate vs control|Quality|Pipeline gain|Worst ATE, mm|Max paired pose differences|",
+        "|---|---|---|---|---:|---:|---|",
     ]
     for r in rows:
         speed = r.get("gain", {}).get("pipeline_s")
         gain = "—" if speed is None else f"{speed:+.2%}"
+        if r["stage"] == "pilot" and speed is not None:
+            gain = f"A/A spread {abs(speed):.2%}"
         errors = [m["golden"]["rmse_mm"] for m in r.get("runs", []) if "golden" in m]
         worst = f"{max(errors):.5f}" if errors else "—"
-        lines.append(f"|{r['platform']}|{r['group']}|{r['variant']} vs {r['ref']}|{r['quality']}|{gain}|{worst}|")
+        lines.append(
+            f"|{r['platform']}|{r['group']}|{r['variant']} vs {r['ref']}|{r['verdict']}|{gain}|{worst}|{r['pose_delta']}|"
+        )
     lines += ["", "## Confirmed on the measured CPU", ""]
     lines += [f"- {w['platform']} · {w['cpu']} · {w['variant']} · {w['median']:+.1%}" for w in wins] or [
         "No confirmed change. Check baseline quality separately."
