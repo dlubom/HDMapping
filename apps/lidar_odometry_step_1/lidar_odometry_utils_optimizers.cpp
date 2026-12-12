@@ -1,5 +1,6 @@
 #include "hdmapping_profiler.hpp"
 #include "lidar_odometry_utils.h"
+#include "node_cache_prefetcher.h"
 #include "points_global_spill.h"
 #include "run_report.h"
 #include <spdlog/spdlog.h>
@@ -2463,6 +2464,10 @@ static bool compute_step_2_impl(
             params.publish_processing_head(worker_data.front().intermediate_trajectory.front().translation());
         if (params.publish_trajectory)
             params.publish_trajectory(worker_data, true);
+        // the cache file of node i + 1 is read while node i is optimized
+        NodeCachePrefetcher prefetcher;
+        if (!worker_data.empty())
+            prefetcher.request(worker_data[0].intermediate_points_cache_file_name.string());
         for (int i = 0; i < worker_data.size(); i++)
         {
             HDMAP_ZONE_BEGIN(before_iter, "before_iterations");
@@ -2470,9 +2475,12 @@ static bool compute_step_2_impl(
             std::vector<Point3Di> intermediate_points;
             // = worker_data[i].load_points(worker_data[i].intermediate_points_cache_file_name);
 
+            // time spent waiting for the read, not the read itself
             spdlog::stopwatch stopwatch_worker_load_vector_data;
-            load_vector_data(worker_data[i].intermediate_points_cache_file_name.string(), intermediate_points);
+            prefetcher.take(intermediate_points);
             const double elapsed_seconds_load_vector_data = stopwatch_worker_load_vector_data.elapsed().count();
+            if (i + 1 < worker_data.size())
+                prefetcher.request(worker_data[i + 1].intermediate_points_cache_file_name.string());
 
             if (pause)
             {

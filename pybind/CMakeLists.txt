@@ -75,6 +75,7 @@ target_sources(lidar_odometry_py
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/lidar_odometry_utils.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/lidar_odometry_utils_optimizers.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/points_global_spill.cpp
+        ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/node_cache_prefetcher.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/output_folders.cpp
         ${CMAKE_SOURCE_DIR}/recording_sources/laz_csv_source.cpp
         ${CMAKE_SOURCE_DIR}/recording_sources/recording_source_factory.cpp
