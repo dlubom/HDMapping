@@ -76,7 +76,7 @@ cmake --build build --parallel
 The opt-in [benchmark](benchmark/) measures the product built from a single PR revision.
 [protocol.json](benchmark/protocol.json) fixes the product base, archives, solver settings, limits and budget.
 The [workflow](../.github/workflows/hdmapping-benchmark.yml) runs only on the same-repository PR 35 in
-`dlubom/HDMapping` when the `benchmark-35` label is added. A push alone does not start a campaign.
+`dlubom/HDMapping` when the `benchmark-35` or `benchmark-35-retest` label is added. A push alone does not start a campaign.
 No publishing credentials are used. Leave the default `HD_BENCHMARK=OFF` for normal builds.
 
 ### Operating the campaign
@@ -115,6 +115,20 @@ against the **entire** cost of repeated and downstream jobs. Never mix revisions
 or regenerated fixtures. Before starting a replacement campaign on a new SHA, stop its predecessor and charge the elapsed minutes
 of that run in `protocol.json` under `previous_runs` keyed by run ID. Its observations stay separate.
 Keep an incomplete report when the budget or fixture lifetime is exhausted.
+
+For a limited follow-up, use the `benchmark-35-retest` label instead. Its allowlist is the ordered
+`retest` array of `platform:variant` entries in `protocol.json`. Inspect the planned platforms locally
+with `BENCH_RETEST=true python "$repo/scripts/benchmark/campaign.py" pilot` from the scratch directory.
+Only those platforms get fresh pilots. The planner uses remaining minutes for listed pairs, retries
+deferred pairs in refine and leaves out unrelated diagnostics and combinations. Confirmation and
+validation use only this run. The optional `extra_validation` list reserves three holdout checks
+for a clean exploratory lead even when different CPU models prevented confirmation. These measurements
+cannot replace missing confirmations. Keep prior pilot and survey evidence for separate comparison.
+The budget includes conservative debits for earlier runs, including the cancelled macOS slot.
+Use a fresh ledger for a separately authorized campaign.
+The new `strict-cxx` experiment limits strict FP to C++ compilation and `lld-exe` changes the linker
+only for executables. They are separate hypotheses from all-target strict FP and lld. GCC PGO training
+uses atomic counter updates. Windows Ninja generates Release only so deploy selects the intended directory.
 
 | Checkpoint | Action and evidence | Gate |
 | --- | --- | --- |
@@ -209,6 +223,9 @@ Full-chain time sums Step 1 and ICP for both full trials plus Step 3 once. Do no
 * Review `blind.json` before opening `key.json` and named build logs. These are stored together after
   automated scoring. This is a review convention, not access control. To verify an extracted packet run
   `python scripts/benchmark/replay.py /path/to/evidence-directory` with the pinned dependencies on the original OS.
+  For cross-platform diagnosis add `--report-angle-roundoff`. This prints the largest rounding difference
+  and allows at most 1e-12 degrees only in recomputed angular maxima and quantiles. Hashes, original
+  quality decisions, all translations and the default exact replay remain unchanged. The campaign never uses this option.
 * In `report-finish-*/report.html`, filter by platform and metric. Overlay traces by time or distance.
   Check first changed pose, peak and endpoint, counts above 1 mm, angular error and p50/p90/p95/p99/max.
   Use `errors.npz` for full resolution. Compare iteration counts, resets and timeouts with `*-iterations.json`,

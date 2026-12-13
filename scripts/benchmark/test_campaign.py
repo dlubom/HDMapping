@@ -303,3 +303,93 @@ class Report(unittest.TestCase):
             self.assertIn("within A/A", result)
             self.assertIn("0.00027", result)
             self.assertIn("3.3e-05", result)
+
+
+class OfflineEvidence(unittest.TestCase):
+    def test_roundoff_report_keeps_every_nonangular_value_strict(self):
+        from replay import angular_roundoff
+
+        expected = {"quality": "changed", "delta": [{"max_deg": 0.0, "max_mm": 0.0, "quantiles": {"deg": [1.0]}}]}
+        computed = {
+            "quality": "changed",
+            "delta": [{"max_deg": 1e-14, "max_mm": 0.0, "quantiles": {"deg": [1.0 + 1e-15]}}],
+        }
+        self.assertEqual(angular_roundoff(expected, computed), 1e-14)
+        with self.assertRaises(ValueError):
+            angular_roundoff(expected, dict(computed, quality="identical"))
+        for field, value in (("max_deg", 1e-7), ("max_mm", 1e-16)):
+            with self.assertRaises(ValueError):
+                angular_roundoff(expected, dict(computed, delta=[dict(computed["delta"][0], **{field: value})]))
+
+
+class Retest(unittest.TestCase):
+    def test_scoped_retest_keeps_only_requested_recipes_and_cases(self):
+        from unittest.mock import patch
+
+        from campaign import SPEC, next_wave
+
+        with (
+            patch.dict("os.environ", {"BENCH_RETEST": "true"}),
+            patch.dict(SPEC, retest=["win:ninja", "linux:lld-exe", "win:strict-cxx"]),
+        ):
+            self.assertEqual([j["platform"] for j in next_wave("pilot", [])], ["win", "linux"])
+            rows = [dict(stage="pilot", platform=p) for p in ["win", "linux"]]
+            self.assertEqual([j["variant"] for j in next_wave("survey", rows)], ["ninja", "lld-exe", "strict-cxx"])
+            rows.extend(dict(r, stage="survey", quality="error", gain={}) for r in list(next_wave("survey", rows)))
+            self.assertEqual(list(next_wave("refine", rows)), [])
+
+    def test_unknown_scope_stops_before_pilot(self):
+        from unittest.mock import patch
+
+        from campaign import SPEC, next_wave
+
+        with patch.dict("os.environ", {"BENCH_RETEST": "true"}), patch.dict(SPEC, retest=["mac:avx2"]):
+            with self.assertRaises(ValueError):
+                list(next_wave("pilot", []))
+
+
+class ExploratoryValidation(unittest.TestCase):
+    def test_validation_does_not_count_as_confirmation(self):
+        from unittest.mock import patch
+
+        from campaign import SPEC, next_wave
+
+        with (
+            patch.dict("os.environ", {"BENCH_RETEST": "true"}),
+            patch.dict(SPEC, retest=["linux:clang"], extra_validation=["linux:clang"]),
+        ):
+            trial = dict(
+                platform="linux",
+                cpu="EPYC",
+                ref="base",
+                variant="clang",
+                stage="survey",
+                quality="identical",
+                gain={"pipeline_s": 0.09},
+                order="ABBA",
+            )
+            jobs = list(next_wave("validate", [trial]))
+            self.assertEqual({j["dataset"] for j in jobs}, set(SPEC["holdouts"]))
+            self.assertFalse(choose([trial] + [dict(trial, stage="validate", dataset=j["dataset"]) for j in jobs]))
+            self.assertFalse(list(next_wave("validate", [dict(trial, quality="changed")])))
+
+    def test_retest_keeps_validation_budget(self):
+        from unittest.mock import patch
+
+        from campaign import SPEC, schedule
+
+        with (
+            patch.dict("os.environ", {"BENCH_RETEST": "true"}),
+            patch.dict(SPEC, retest=["linux:clang", "linux:lld-exe"], extra_validation=["linux:clang"]),
+        ):
+            pilot = dict(
+                stage="pilot",
+                platform="linux",
+                limits={"graph": {"exact": True}},
+                durations=[1200] * 2,
+                fixture="abc",
+                quality="identical",
+                repeatable=True,
+            )
+            jobs, _ = schedule("survey", [pilot], 700)
+            self.assertEqual([j["variant"] for j in jobs], ["clang"])

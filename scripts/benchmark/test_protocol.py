@@ -139,3 +139,40 @@ class DisposableBuild(unittest.TestCase):
             with patch.dict("os.environ", {"RUNNER_TEMP": str(base)}), self.assertRaises(ValueError):
                 unpack(base / "inputs", "calibration-room")
             cmd.assert_not_called()
+
+
+class WindowsNinja(unittest.TestCase):
+    def test_only_generate_release_so_deploy_selects_the_built_directory(self):
+        from builds import options
+
+        self.assertIn("-DCMAKE_CONFIGURATION_TYPES=Release", options("win", "ninja"))
+        self.assertNotIn("-DCMAKE_CONFIGURATION_TYPES=Release", options("win", "base"))
+        self.assertNotIn("-DCMAKE_CONFIGURATION_TYPES=Release", options("linux", "ninja"))
+
+
+class RetestFlags(unittest.TestCase):
+    def test_only_gcc_instrumented_build_gets_atomic_updates(self):
+        from builds import flags
+
+        self.assertIn("-fprofile-update=atomic", flags("linux", "pgo", True)[0])
+        self.assertNotIn("-fprofile-update=atomic", flags("linux", "pgo")[0])
+        self.assertNotIn("-fprofile-update=atomic", flags("mac", "pgo", True)[0])
+
+    def test_reduced_scopes_still_check_actual_app_commands(self):
+        from builds import flags, options
+
+        self.assertIn("/fp:strict", flags("win", "strict-cxx")[0])
+        self.assertIn("-fuse-ld=lld", flags("linux", "lld-exe")[1])
+        self.assertIn("-DHD_BENCH_FLAGS=$<$<COMPILE_LANGUAGE:CXX>:/fp:strict>", options("win", "strict-cxx"))
+        self.assertIn(
+            "-DHD_BENCH_LINK=$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-fuse-ld=lld>",
+            options("linux", "lld-exe"),
+        )
+
+
+class RunnerCPU(unittest.TestCase):
+    def test_uppercase_intel_can_run_windows_tuning(self):
+        from builds import supported
+
+        self.assertTrue(supported("win", "no-ltcg+tune", [], "INTEL(R) XEON(R) PLATINUM 8573C"))
+        self.assertFalse(supported("win", "tune", [], "unknown"))

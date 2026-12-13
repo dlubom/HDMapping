@@ -58,6 +58,8 @@ def retry_readonly(remove, path, error):
 def supported(platform, variant, features, cpu):
     if variant == "parallel" and os.cpu_count() == 2:
         return False
+    if variant == "lld-exe" and not shutil.which("ld.lld"):
+        return False
     req = set()
     parts = variant.split("+")
     if "m4" in parts and "Apple M4" not in cpu:
@@ -68,7 +70,7 @@ def supported(platform, variant, features, cpu):
         req.update(("avx", "avx2"))
     if "fma" in parts or ("avx2" in parts and platform == "win"):
         req.add("fma")
-    if "tune" in parts and platform == "win" and not re.search("AMD|Intel", cpu):
+    if "tune" in parts and platform == "win" and not re.search("AMD|Intel", cpu, re.IGNORECASE):
         return False
     if any(link in parts and not shutil.which("ld." + link) for link in ["lld", "mold"]):
         return False
@@ -91,7 +93,7 @@ def flags(platform, variant, training=False):
             cc += ["-" + k]
     if "tune" in parts:
         cc += [
-            ("/favor:AMD64" if "AMD" in os.environ.get("PROCESSOR_IDENTIFIER", "") else "/favor:INTEL64")
+            ("/favor:AMD64" if "AMD" in os.environ.get("PROCESSOR_IDENTIFIER", "").upper() else "/favor:INTEL64")
             if win
             else "-mtune=native"
         ]
@@ -110,8 +112,12 @@ def flags(platform, variant, training=False):
             )
         else:
             f = ("-fprofile-generate=" if training else "-fprofile-use=") + str(ROOT / "profiles")
+            if training:
+                cc += ["-fprofile-update=atomic"]
         cc += [f]
         ld += [f]
+    if variant == "lld-exe":
+        ld += ["-fuse-ld=lld"]
     for k in ("lld", "mold"):
         if k in parts:
             ld += ["-fuse-ld=" + k]
@@ -119,7 +125,7 @@ def flags(platform, variant, training=False):
         cc += ["/fp:fast" if win else "-ffast-math"]
     if "contract" in parts:
         cc += ["-ffp-contract=off"]
-    if "strict" in parts:
+    if "strict" in parts or variant == "strict-cxx":
         cc += ["/fp:strict"]
     if "scalar" in parts:
         cc += ["/DEIGEN_DONT_VECTORIZE" if win else "-DEIGEN_DONT_VECTORIZE"]
@@ -144,6 +150,9 @@ def options(platform, variant, training=False):
         cfg += ["-DBUILD_WITH_BUNDLED_ONETBB=OFF", "-DFREEGLUT_COCOA=ON"]
     if "ninja" in parts:
         cfg += ["-G", "Ninja Multi-Config" if platform == "win" else "Ninja"]
+        if platform == "win":
+            # Ninja otherwise creates an empty RelWithDebInfo folder that deploy prefers.
+            cfg += ["-DCMAKE_CONFIGURATION_TYPES=Release"]
     if "clang-cl" in parts:
         cfg += ["-T", "ClangCL"]
     if "clang" in parts:
@@ -151,6 +160,10 @@ def options(platform, variant, training=False):
     if "no-ltcg" in parts:
         cfg += ["-DHD_BENCH_NO_LTCG=ON"]
     cc, ld = flags(platform, variant, training)
+    if variant == "strict-cxx":
+        cc = ["$<$<COMPILE_LANGUAGE:CXX>:/fp:strict>"]
+    if variant == "lld-exe":
+        ld = ["$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-fuse-ld=lld>"]
     return cfg + ["-DHD_BENCH_FLAGS=" + ";".join(cc), "-DHD_BENCH_LINK=" + ";".join(ld)]
 
 

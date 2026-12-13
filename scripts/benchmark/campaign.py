@@ -79,21 +79,49 @@ def candidates(rows, p, confirmed):
             yield max(ranked, key=lambda s: s["median"])
 
 
+def scope_cases():
+    # Keep alternative scopes distinct from the original failed all-target flags.
+    cases = list(experiments())
+    if os.getenv("BENCH_RETEST") != "true":
+        return cases
+    cases.extend([job("linux", "E12", "lld-exe"), job("win", "E14", "strict-cxx")])
+    allowed = {item["platform"] + ":" + item["variant"]: item for item in cases}
+    selection = SPEC["retest"]
+    if not selection or len(set(selection)) != len(selection) or set(selection) - allowed.keys():
+        raise ValueError("Invalid retest selection")
+    return [allowed[k] for k in selection]
+
+
+def extra_validation():
+    if os.getenv("BENCH_RETEST") != "true":
+        return []
+    return [case for case in SPEC.get("extra_validation", []) if case in SPEC["retest"]]
+
+
+def validation_set(platform, variant, priority):
+    for idx, name in enumerate(SPEC["holdouts"]):
+        yield dict(job(platform, "V0" + str(idx + 1), variant), dataset=name, priority=priority)
+
+
 def next_wave(stage, rows):
+    cases = scope_cases()
+    platforms = list(dict.fromkeys(item["platform"] for item in cases))
     if stage == "pilot":
-        for p in TOOLS:
+        for p in platforms:
             yield job(p, "E00", "base")
     if stage == "survey":
-        for p in TOOLS:
+        for p in platforms:
             if not any(r["platform"] == p and r["stage"] == "pilot" for r in rows):
                 yield job(p, "E00", "base")
-        yield from experiments()
-    for p in TOOLS:
+        yield from cases
+    for p in platforms:
         items = [r for r in rows if r["platform"] == p and r["stage"] == "survey"]
         if stage == "refine":
-            for spec in experiments():
+            for spec in cases:
                 if spec["platform"] == p and not any(r["variant"] == spec["variant"] for r in items):
                     yield spec
+            if os.getenv("BENCH_RETEST") == "true":
+                continue
             # Diagnostics compare against the failing build, never against a different CPU.
             for variant in sorted({r["variant"] for r in items if r["quality"] in ("changed", "regression")}):
                 if variant in ("avx2", "avx", "fma"):
@@ -125,6 +153,18 @@ def next_wave(stage, rows):
                 yield job(p, "R01", max(noisy, key=lambda r: r["gain"]["pipeline_s"])["variant"])
         if stage in ("confirm", "validate"):
             seen = set()
+            if stage == "validate":
+                # A cross-host lead may be probed without becoming eligible for promotion.
+                for item in extra_validation():
+                    host, variant = item.split(":")
+                    if host != p:
+                        continue
+                    observations = [
+                        r for r in rows if r["platform"] == host and r["variant"] == variant and r["ref"] == "base"
+                    ]
+                    if observations and all(r["quality"] == "identical" for r in observations):
+                        yield from validation_set(host, variant, -1)
+                        seen.add(variant)
             for s in candidates(rows, p, stage == "validate"):
                 v = s["variant"]
                 if v in seen:
@@ -139,8 +179,7 @@ def next_wave(stage, rows):
                     for i in range(max(0, SPEC["confirmations"] - len(runs))):
                         yield dict(job(p, f"F{i + 1:02}", v), priority=len(seen) - 1)
                 elif len(runs) >= SPEC["confirmations"] and all(i["quality"] == "identical" for i in runs):
-                    for idx, name in enumerate(SPEC["holdouts"]):
-                        yield dict(job(p, "V0" + str(idx + 1), v), dataset=name, priority=len(seen) - 1)
+                    yield from validation_set(p, v, len(seen) - 1)
 
 
 def schedule(stage, rows, remaining):
@@ -179,7 +218,13 @@ def schedule(stage, rows, remaining):
             )
     # Leave room to validate candidates even when the survey runs long.
     reserve = {"survey": 0.80, "refine": 0.46, "confirm": 0.70}.get(stage, 1)
-    ready, later = allocate(jobs, remaining * reserve)
+    if os.getenv("BENCH_RETEST") == "true" and stage in ("survey", "refine"):
+        reserve = 1
+    available = remaining * reserve
+    if stage in ("survey", "refine", "confirm"):
+        validation_minutes = len(extra_validation()) * len(SPEC["holdouts"]) * (2 * 70 + 30)
+        available = min(available, max(0, remaining - validation_minutes))
+    ready, later = allocate(jobs, available)
     return ready, skipped + [j["id"] + " (budget)" for j in later]
 
 

@@ -32,6 +32,7 @@ runs:
       shell: bash
       env:
         STAGE: ${{ inputs.stage }}
+        BENCH_RETEST: ${{ github.event.label.name == 'benchmark-35-retest' }}
       run: python scripts/benchmark/campaign.py "$STAGE"
     - uses: actions/upload-artifact@v4
       with:
