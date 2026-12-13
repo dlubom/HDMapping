@@ -79,6 +79,7 @@ target_sources(lidar_odometry_py
         ${CMAKE_SOURCE_DIR}/recording_sources/laz_csv_source.cpp
         ${CMAKE_SOURCE_DIR}/recording_sources/recording_source_factory.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/raw_cloud_loader.cpp
+        ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/cache_writer_pool.cpp
         ${CMAKE_SOURCE_DIR}/apps/lidar_odometry_step_1/toml_io.cpp
 )
 
