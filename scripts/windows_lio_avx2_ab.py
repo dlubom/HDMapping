@@ -177,6 +177,8 @@ def build(root, artifacts, variant):
     if arch:
         for key in ("CFLAGS", "CXXFLAGS"):
             env[key] = (env.get(key, "") + " " + arch).strip()
+    if os.getenv("LIO_AVX_DIAGNOSTIC"):
+        env["CXXFLAGS"] = (env.get("CXXFLAGS", "") + " /DHDMAPPING_LIO_AVX_TRACE").strip()
     configure_s, _ = logged([
         "cmake", "-S", REPO, "-B", build_dir, "-A", "x64", "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_WITH_UTILITY_APPLICATION=ON", "-DBUILD_TESTING=ON", "-DHD_CPU_OPTIMIZATION=GENERIC",
@@ -269,7 +271,10 @@ def regression(root, artifacts, run_id):
         if folder.exists():
             shutil.rmtree(folder)
     raw = recording / "trial-1" / "hdmapping-raw"
-    step1_s, _ = logged([binary, raw], evidence / "step1.log")
+    env = os.environ.copy()
+    if os.getenv("LIO_AVX_DIAGNOSTIC"):
+        env["LIO_TRACE_FILE"] = str(root / f"{run_id}.bin")
+    step1_s, _ = logged([binary, raw], evidence / "step1.log", env=env)
     result = raw / "lio_result_0"
     report, = result.glob("HDMapping_results_*.json")
     params, = result.glob("HDMapping_params_*.toml")

@@ -66,6 +66,7 @@ cmake --build build --parallel
   ```
 
 * `windows_lio_avx2_ab.py` — benchmarks Step 1 with MSVC GENERIC, AVX and AVX2. It checks compiler commands and Eigen FMA, then saves timings and trajectory comparisons for six full LIO regressions on one Windows runner.
+* `lio_avx_trace.py` — compares GENERIC and AVX optimizer traces for nodes 1–131 and checks both full Windows trajectories against the original benchmark.
 
 * `plot_session_uncertainty.py` — plots the CSV written by `session_uncertainty_calculation` (any `--method`): a top view of the trajectory coloured by the position sigma with the x-y covariance ellipses, and the pose sigmas over time with sigma0 and correspondences (or converged Monte Carlo runs). Shows the figures, or saves them with `--output`. Needs `numpy` and `matplotlib`:
 
