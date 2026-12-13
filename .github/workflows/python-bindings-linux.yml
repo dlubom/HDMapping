@@ -4,13 +4,14 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+    types: [opened, reopened, synchronize, edited]
 
 env:
   BUILD_TYPE: Release
 
 jobs:
   build:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
     runs-on: ubuntu-24.04
     strategy:
       matrix:
