@@ -2232,6 +2232,21 @@ bool process_worker_step_lidar_odometry_core(
         // bucket pointers kept from the previous iteration stay valid
         std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
 
+#ifdef HDMAPPING_LIO_AVX_TRACE
+        // One intervention after map construction, before the first lookup and histogram at node 129.
+        if (i == 128 && iter == 0)
+        {
+            auto& normal = params.buckets_indoor.at(get_index_3d(13, -5, -11)).normal_vector;
+            lio_trace::record("normal_before", { normal.x(), normal.y(), normal.z() });
+            if (const char* path = std::getenv("LIO_REFERENCE_NORMAL"))
+            {
+                std::ifstream input(std::filesystem::path(path), std::ios::binary);
+                if (!input.read(reinterpret_cast<char*>(normal.data()), 3 * sizeof(double)) || !normal.allFinite())
+                    throw std::runtime_error("Cannot read GENERIC normal");
+            }
+            lio_trace::record("normal_used", { normal.x(), normal.y(), normal.z() });
+        }
+#endif
         lookup_point_buckets(iter > 0);
 #ifdef HDMAPPING_LIO_AVX_TRACE
         if (i < lio_trace::last_node)

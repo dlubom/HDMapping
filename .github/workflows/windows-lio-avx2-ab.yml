@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: Trace MSVC Release GENERIC vs AVX
+    name: Test one GENERIC cell normal in MSVC AVX
     if: github.repository == 'dlubom/HDMapping' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/windows-lio-avx2-ab'
     runs-on: windows-latest
     timeout-minutes: 180
@@ -72,6 +72,14 @@ jobs:
       - name: Regression 2 (C)
         run: python scripts/windows_lio_avx2_ab.py run 2-C
 
+      - name: AVX with the GENERIC normal at node 129
+        if: env.LIO_AVX_DIAGNOSTIC == '1'
+        run: python scripts/windows_lio_avx2_ab.py run 3-fixed-C
+
+      - name: Repeat AVX with the GENERIC normal
+        if: env.LIO_AVX_DIAGNOSTIC == '1'
+        run: python scripts/windows_lio_avx2_ab.py run 4-fixed-C
+
       - name: Regression 3 (B)
         if: env.LIO_AVX_DIAGNOSTIC == ''
         run: python scripts/windows_lio_avx2_ab.py run 3-B
@@ -92,7 +100,7 @@ jobs:
         if: env.LIO_AVX_DIAGNOSTIC == ''
         run: python scripts/windows_lio_avx2_ab.py summarize
 
-      - name: Compare optimizer traces, verify both TUMs and enforce ATE
+      - name: Compare optimizer traces, check the intervention and enforce ATE
         if: env.LIO_AVX_DIAGNOSTIC == '1'
         run: python scripts/lio_avx_trace.py (Join-Path $env:RUNNER_TEMP lio-avx2)
 

@@ -1,6 +1,8 @@
-"""Compare the two Windows Step 1 traces without rounding the optimizer state."""
+"""Compare Windows Step 1 traces without rounding the optimizer state."""
 
 import csv
+import hashlib
+import struct
 from itertools import zip_longest
 import json
 from pathlib import Path
@@ -79,11 +81,55 @@ def compare(root, artifacts):
     return first
 
 
+def control_trace(root, run):
+    # Hash the exact binary prefix through normal_before, including the original AVX normal.
+    full = hashlib.sha256()
+    snapshots = root / "artifacts" / run / "control"
+    snapshots.mkdir()
+    normals = {}
+    for (node, iteration, stage), data in records(root / f"{run}.bin"):
+        full.update(f"{node} {iteration} {stage} {len(data) // 8}\n".encode("ascii"))
+        full.update(data)
+        if stage in ("normal_before", "normal_used"):
+            if node != 129 or iteration != 0 or stage in normals:
+                raise ValueError(f"Unexpected intervention at {node}, {iteration}")
+            if stage == "normal_before":
+                prefix = full.copy()
+            normals[stage] = struct.unpack("<3d", data)
+        if node == 129 and (iteration == 1 or stage in ("predicted", "final")):
+            (snapshots / f"{stage}.bin").write_bytes(data)
+        if node > 129 and stage == "final":
+            (snapshots / f"final-{node}.bin").write_bytes(data)
+    if len(normals) != 2 or not (snapshots / "final-131.bin").exists():
+        raise ValueError(f"Incomplete control trace for {run}")
+    return dict(**normals, prefix_sha256=prefix.hexdigest(), trace_sha256=full.hexdigest())
+
+
+def check_control(root, runs, controls):
+    traces = {run: control_trace(root, run) for run in runs}
+    a, c = traces["1-A"], traces["2-C"]
+    if a["normal_before"] != a["normal_used"] or c["normal_before"] != c["normal_used"]:
+        raise ValueError("A baseline normal was modified")
+    if a["normal_used"] == c["normal_used"]:
+        raise ValueError("No baseline normal difference")
+    for run in controls:
+        if traces[run]["prefix_sha256"] != c["prefix_sha256"] or traces[run]["normal_used"] != a["normal_used"]:
+            raise ValueError(f"Intervention mismatch in {run}")
+    for key in ("trace_sha256", "sha256"):
+        source = traces if key == "trace_sha256" else runs
+        if len({source[run][key] for run in controls}) != 1:
+            raise ValueError(f"Control repeats differ in {key}")
+    return traces
+
+
 def main(root):
+    from windows_lio_avx2_ab import CONTROL_RUNS
+
     artifacts = root / "artifacts"
-    runs = {run: json.loads((artifacts / run / "metrics.json").read_text()) for run in EXPECTED}
+    runs = {run: json.loads((artifacts / run / "metrics.json").read_text()) for run in (*EXPECTED, *CONTROL_RUNS)}
     reproduced = {run: runs[run]["sha256"] == digest for run, digest in EXPECTED.items()}
     report = {"matches_uninstrumented": reproduced, "first_differences": compare(root, artifacts)}
+    report["control"] = check_control(root, runs, CONTROL_RUNS)
     text = json.dumps(report, indent=2, allow_nan=False)
     (artifacts / "diagnosis.json").write_text(text + "\n")
     print(text, flush=True)
