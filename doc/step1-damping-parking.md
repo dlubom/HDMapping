@@ -16,17 +16,23 @@ I used one complete Mandeye recording from the Underground Parking Dataset and a
 
 For the main comparison, I aligned each map independently to the TLS scan using rigid ICP. Then I measured distances to the nearest TLS point in the overlapping area. Independent alignment lets me assess map shape after removing overall translation and rotation. I also applied the transform found for the existing method to every map, so this second comparison includes changes in the overall placement of each map. I computed the mean over points in the comparison area within 250 mm of the TLS scan.
 
-| Setting | Independent alignment, median / mean [mm] | Shared transform, median / mean [mm] | Mean iterations | Odometry time [s] |
-|---|---:|---:|---:|---:|
-| Existing method | 26.937 / 35.586 | 26.937 / 35.586 | 174.52 | 282.30 · SIJUPC |
-| Existing method, cap 30 | 25.810 / 34.454 | 27.272 / 35.618 | 30 | 86.37 · SIJUPC |
-| Existing method, cap 100 | 26.743 / 35.344 | 27.294 / 35.693 | 100 | 173.31 · SIJUPC |
-| **Recommended, 0.3% / 200** | **25.615 / 34.345** | **26.096 / 34.709** | **185.31** | **397.83 · OLA** |
-| **Fast, 1% / 30** | **26.120 / 34.777** | **26.039 / 34.737** | **30** | **111.17 · OLA** |
+| Setting | Independent alignment, median / mean [mm] | Shared transform, median / mean [mm] | Mean iterations |
+|---|---:|---:|---:|
+| Existing method | 26.937 / 35.586 | 26.937 / 35.586 | 174.52 |
+| Existing method, cap 30 | 25.810 / 34.454 | 27.272 / 35.618 | 30 |
+| Existing method, cap 100 | 26.743 / 35.344 | 27.294 / 35.693 | 100 |
+| **Recommended, 0.3% / 200** | **25.615 / 34.345** | **26.096 / 34.709** | **185.31** |
+| **Fast, 1% / 30** | **26.120 / 34.777** | **26.039 / 34.737** | **30** |
 
-**Recommended setting.** After independently aligning the maps, the median TLS distance fell by 1.322 mm and the mean by 1.241 mm compared with the existing method. Both measures also fell under the shared transform. The recommended setting took about 185 iterations per window, compared with 175 under the existing method. I measured the times for these two runs on different PCs with iteration logging enabled. The iteration counts are the direct comparison of computational effort here.
+**Recommended setting.** After independently aligning the maps, the median TLS distance fell by 1.322 mm and the mean by 1.241 mm compared with the existing method. Both measures also fell under the shared transform. The recommended setting took about 185 iterations per window, compared with 175 under the existing method.
 
-**Fast setting.** On the same PC, I measured 111 s for the fast setting and 398 s for the recommended setting, so the fast setting took about 28% of the measured odometry time. Every window reached the 30-iteration cap. To see the effect of the cap alone, I ran the existing method at the same cap. Its median TLS distance went down after independent alignment and up under the shared transform. The fast setting with progress-based damping improved both the median and mean under both alignments.
+**Fast setting.** Every window reached the 30-iteration cap. To see the effect of the cap alone, I ran the existing method at the same cap. Its median TLS distance went down after independent alignment and up under the shared transform. The fast setting with progress-based damping improved both the median and mean under both alignments.
+
+## What the run times can and cannot show
+
+I used two Windows PCs for these runs, which I call SIJUPC and OLA below. I ran both new settings on OLA with iteration logging enabled. I measured 111.17 s for the fast setting and 397.83 s for the recommended setting, so on that PC the fast setting took about 28% of the odometry time of the recommended one. I ran the existing method in this series on SIJUPC, where it took 282.30 s with iteration logging and 232.87 s without it. I have no run of the existing method on OLA in the same series, so the similar iteration counts do not tell me whether the recommended setting takes a similar time.
+
+In an earlier baseline measurement I ran the same official build with the same car-park settings on both PCs. Two runs took on average 225.19 s of odometry on SIJUPC and 308.07 s on OLA. That shows the scale of the difference between the two PCs for that build. Comparing the time of either new setting with the existing method needs a set of runs on one PC with the same level of logging.
 
 ## What a cap of 1,000 iterations adds
 
