@@ -1652,6 +1652,10 @@ bool initialize_lidar_odometry(
 #endif
         }
 #ifdef HDMAPPING_LIO_AVX_TRACE
+        std::vector<double> inverses;
+        for (size_t k = 1; k < tmp.size(); ++k)
+            lio_trace::append(inverses, tmp[k - 1].inverse().matrix().topRows<3>());
+        lio_trace::record("initial_inverse_probe", inverses);
         lio_trace::record("initial_relative", relative);
 #endif
         worker_data[0].intermediate_trajectory_motion_model = worker_data[0].intermediate_trajectory;

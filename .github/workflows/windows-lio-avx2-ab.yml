@@ -10,6 +10,7 @@ on:
       - 'scripts/lio_avx_trace.py'
       - 'apps/lidar_odometry_step_1/lio_avx_trace.h'
       - 'apps/lidar_odometry_step_1/lidar_odometry_utils_optimizers.cpp'
+      - 'apps/lidar_odometry_step_1/lidar_odometry_utils.cpp'
 
 permissions:
   contents: read

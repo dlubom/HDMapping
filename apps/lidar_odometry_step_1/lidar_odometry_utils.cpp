@@ -11,6 +11,9 @@
 #include <Core/hash_utils.h>
 
 #include <spdlog/spdlog.h>
+#ifdef HDMAPPING_LIO_AVX_TRACE
+#include "lio_avx_trace.h"
+#endif
 
 namespace fs = std::filesystem;
 
@@ -104,6 +107,17 @@ void update_rgd_ray(
                 this_bucket.number_of_points++;
                 this_bucket.intensity += (points_global[i].intensity - this_bucket.intensity) / this_bucket.number_of_points;
                 const auto& curr_mean = points_global[i].point;
+#ifdef HDMAPPING_LIO_AVX_TRACE
+                // The ten changed histogram entries in run 49165239751 all refer to this indoor cell.
+                const bool watched = lio_trace::node <= 128 && b.x() == 0.1 && index_of_bucket == get_index_3d(13, -5, -11);
+                if (watched && this_bucket.number_of_points == 2)
+                {
+                    std::vector<double> pair;
+                    lio_trace::append(pair, this_bucket.mean);
+                    lio_trace::append(pair, curr_mean);
+                    lio_trace::record("cell_pair", pair);
+                }
+#endif
                 const auto& mean = this_bucket.mean;
                 // buckets[index_of_bucket].mean += (mean - curr_mean) / buckets[index_of_bucket].number_of_points;
 
@@ -145,6 +159,17 @@ void update_rgd_ray(
                         nv *= -1.0;
                     }
                     this_bucket.normal_vector = nv;
+#ifdef HDMAPPING_LIO_AVX_TRACE
+                    if (watched)
+                    {
+                        std::vector<double> third;
+                        lio_trace::append(third, curr_mean);
+                        lio_trace::append(third, this_bucket.cov);
+                        lio_trace::append(third, eigen_solver.eigenvalues());
+                        lio_trace::append(third, nv);
+                        lio_trace::record("cell_third", third);
+                    }
+#endif
                 }
 
                 if (this_bucket.number_of_points > 3)

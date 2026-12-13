@@ -59,6 +59,9 @@ def compare(root, artifacts):
                 finished.add(node)
             diff = difference(a[1], c[1])
             rows.writerow((*a[0], *(diff or ("", "", "", 0, 0))))
+            if stage in ("cell_pair", "cell_third", "initial_inverse_probe") or (node == 1 and stage == "initial"):
+                for label, record in zip(("A", "C"), (a, c)):
+                    (snapshots / f"{stage}-{label}.bin").write_bytes(record[1])
             if not diff:
                 continue
             for key in [stage] + ([f"node129_{stage}"] if node == 129 else []):
