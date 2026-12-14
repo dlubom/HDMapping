@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include "raymath.h"
 #include "rlImGui.h"
+#include "rlgl.h"
 #include <CalibCore/CameraCalibrationSolver.h>
 #include <CalibCore/Session.h>
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
@@ -508,6 +509,77 @@ static void rebuildCloudPointsRaylib(AppState& s)
         s.cloudPointsRaylib.push_back(Vector3{ p.x, p.z, -p.y });
 }
 
+static std::filesystem::path posesFileNextTo(const std::filesystem::path& dir);
+
+// Whether the lidar_odometry_step_1 run in `dir` used the NED convention, in which the poses' +z
+// points down: its HDMapping_params_*.toml says fusionConventionNed = true.
+static bool posesUseNed(const std::filesystem::path& dir)
+{
+    namespace fs = std::filesystem;
+    static const std::regex ned(R"(^\s*fusionConventionNed\s*=\s*true)");
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+    {
+        const std::string name = e.path().filename().string();
+        if (!e.is_regular_file() || name.rfind("HDMapping_params", 0) != 0 || e.path().extension() != ".toml")
+            continue;
+        std::ifstream in(e.path());
+        std::string line;
+        while (std::getline(in, line))
+            if (std::regex_search(line, ned))
+                return true;
+    }
+    return false;
+}
+
+// Up in the LiDAR frame of a lidar_odometry_step_1 chunk (scan_lio_N.laz), from its pose in the
+// poses file next to it. The chunk is saved in the LiDAR frame of its first pose, while the pose
+// carries the IMU's gravity alignment: up = R^T * (0, 0, 1) (z down under NED).
+static std::optional<Eigen::Vector3f> gravityUpFromPoses(const std::filesystem::path& cloudPath)
+{
+    const std::filesystem::path dir = cloudPath.parent_path();
+    const std::filesystem::path mrp = posesFileNextTo(dir);
+    if (mrp.empty())
+        return std::nullopt;
+    const auto poses = calib::parseMRP(mrp);
+    const auto pose = poses.find(cloudPath.stem().string());
+    if (pose == poses.end())
+        return std::nullopt;
+    const Eigen::Vector3f worldUp(0.f, 0.f, posesUseNed(dir) ? -1.f : 1.f);
+    return (pose->second.linear().transpose() * worldUp).normalized();
+}
+
+void AppState::applyViewLevel()
+{
+    orbit.upRotation = QuaternionIdentity();
+    // Height coloring falls back to LiDAR z (see VisualizationParams::heightMin/heightMax).
+    vizParams.heightAxis = { 0.f, 1.f, 0.f };
+    vizParams.heightMin = vizParams.heightMax = 0.f;
+    if (!levelView || !gravityUp)
+        return;
+    // LiDAR (x, y, z) -> raylib (x, z, -y), as in rebuildCloudPointsRaylib().
+    const Eigen::Vector3f up(gravityUp->x(), gravityUp->z(), -gravityUp->y());
+    const Eigen::Quaternionf q = Eigen::Quaternionf::FromTwoVectors(Eigen::Vector3f::UnitY(), up);
+    orbit.upRotation = { q.x(), q.y(), q.z(), q.w() };
+
+    // Height coloring along gravity: the cloud's range of heights above the LiDAR origin.
+    const Vector3 axis = { up.x(), up.y(), up.z() };
+    float hMin = std::numeric_limits<float>::max();
+    float hMax = std::numeric_limits<float>::lowest();
+    for (const Vector3& p : cloudPointsRaylib)
+    {
+        const float h = Vector3DotProduct(p, axis);
+        hMin = std::min(hMin, h);
+        hMax = std::max(hMax, h);
+    }
+    if (hMax > hMin)
+    {
+        vizParams.heightAxis = axis;
+        vizParams.heightMin = hMin;
+        vizParams.heightMax = hMax;
+    }
+}
+
 void AppState::loadCloud(const char* path)
 {
     if (!cloud.load(path))
@@ -522,6 +594,8 @@ void AppState::loadCloud(const char* path)
     statusMsg = "";
     // load status sidecar
     lidarId = GetLidarSerial(path);
+    gravityUp = gravityUpFromPoses(path);
+    applyViewLevel();
 }
 
 void AppState::addCloud(const char* path, const Eigen::Affine3f* T)
@@ -572,6 +646,7 @@ void AppState::addCloud(const char* path, const Eigen::Affine3f* T)
     renderer.uploadCloud(cloud);
     rebuildCloudPointsRaylib(*this);
     centerOrbitOnCloud(*this);
+    applyViewLevel(); // height range along gravity now covers the added points
     statusMsg = "";
 }
 
@@ -1368,8 +1443,12 @@ void App::draw()
     if (state.showCameraModel)
         state.renderer.drawCameraModel(state.extrinsics, state.cameraBody);
 
-    // Grid on ground plane
+    // Grid on the horizontal plane through the LiDAR origin: level with gravity when the view is.
+    rlPushMatrix();
+    const Matrix level = QuaternionToMatrix(state.orbit.upRotation);
+    rlMultMatrixf(MatrixToFloat(level));
     DrawGrid(20, 1.f);
+    rlPopMatrix();
 
     Rectangle viewport3D = { 0.f, menuBarH, viewW, viewH };
     std::vector<std::pair<Vector2, int>> pickLabels;
@@ -1388,7 +1467,16 @@ void App::draw()
         Vector3 fwd = Vector3Normalize(Vector3Subtract(cam3d.target, cam3d.position));
         Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam3d.up));
         Vector3 up = Vector3CrossProduct(right, fwd);
-        raylib_widgets::drawCompassRuler(right, up, state.orbit.distance, LIGHTGRAY);
+        // The compass draws world axes; give it the screen directions in the frame whose x, y, z
+        // are the LiDAR's x, y, z, levelled like the view: undo upRotation, then raylib (x, y, z)
+        // -> LiDAR (x, -z, y).
+        const Quaternion unlevel = QuaternionInvert(state.orbit.upRotation);
+        const auto toLidar = [&](Vector3 v)
+        {
+            v = Vector3RotateByQuaternion(v, unlevel);
+            return Vector3{ v.x, -v.z, v.y };
+        };
+        raylib_widgets::drawCompassRuler(toLidar(right), toLidar(up), state.orbit.distance, LIGHTGRAY);
     }
 
     // ── 3D label

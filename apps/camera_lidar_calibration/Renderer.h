@@ -19,6 +19,12 @@ struct VisualizationParams
     // Draw only every Nth point (GPU-side, like camera_lidar_trajectory_viewer's
     // "Draw decimation") -- 1 = draw all points.
     int drawDecim = 1;
+    //! "Up" for height coloring, unit vector in raylib world (default: LiDAR z).
+    Vector3 heightAxis = { 0.f, 1.f, 0.f };
+    //! Height range of the cloud along heightAxis; when heightMax <= heightMin
+    //! the cloud's LiDAR z range is used instead.
+    float heightMin = 0.f;
+    float heightMax = 0.f;
 };
 
 Color jetColor(float t); // t in [0,1]
@@ -108,7 +114,7 @@ private:
     std::vector<raylib_widgets::PointBufferPart> cloudParts;
     size_t cloudCount = 0;
     // 3D view shader uniforms
-    int locMVP = -1, locColorMode = -1, locHeightRange = -1;
+    int locMVP = -1, locColorMode = -1, locHeightRange = -1, locHeightAxis = -1;
     int locMaxDist = -1, locOpacity = -1, locPointSize = -1, locDecim = -1;
     int locCamXform = -1, locCamK = -1, locCamImgSize = -1, locCamTex = -1;
     // CameraModel::Mei/Fisheye only -- see kPointVS's branches for them (RendererShaders.h)
