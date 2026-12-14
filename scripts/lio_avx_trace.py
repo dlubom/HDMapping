@@ -1,17 +1,19 @@
 """Compare Windows Step 1 traces without rounding the optimizer state."""
 
 import csv
-import hashlib
-import struct
 from itertools import zip_longest
 import json
 from pathlib import Path
+import struct
 import sys
 
-# SHA-256 of the uninstrumented full TUMs from Actions run 48818777804.
+from windows_lio_avx2_ab import CONTROL_RUN
+
+# Full TUMs from Actions 48818777804 (A, B) and 49175496242 (controlled C).
 EXPECTED = {
     "1-A": "6961e21308ea77a8318c85cbb6266aeae72e34662578065fc3ebc99892fd4fe2",
-    "2-C": "701e402341b9c0b11891e24fc83641d8f5a769440d5adc834dc7e7b7e476a095",
+    CONTROL_RUN: "a7d5c922705910b223f7612db8cf1c36bb48c408c09dfb38ca725a57e948727d",
+    "3-B": "0ebf07c9aec734f64a410f6850a5d990583dbdc6bcfc5a98ab6d3ee06ebb3b94",
 }
 
 
@@ -43,99 +45,69 @@ def difference(a, c):
         return (*first, count, maximum if len(a) == len(c) else None)
 
 
-def compare(root, artifacts):
+def optimizer_records(path):
+    # Cell creation order can differ between the two map threads.
+    for key, data in records(path):
+        if key[2] not in ("cell_pair", "cell_third"):
+            yield key, data
+
+
+def compare(artifacts, candidate):
     first = {}
-    snapshots = artifacts / "snapshots"
-    snapshots.mkdir()
     seen = set()
-    finished = set()
-    with (artifacts / "trace.csv").open("w", newline="") as stream:
+    normals = {}
+    trace_a = optimizer_records(artifacts / "1-A" / "trace.bin")
+    trace_b = optimizer_records(artifacts / candidate / "trace.bin")
+    with (artifacts / candidate / "trace.csv").open("w", newline="") as stream:
         rows = csv.writer(stream)
-        rows.writerow(("node", "iteration", "stage", "first_index_0", "A", "C", "changed", "max_abs"))
-        for a, c in zip_longest(records(root / "1-A.bin"), records(root / "2-C.bin")):
-            if not a or not c or a[0] != c[0]:
-                raise ValueError(f"Trace order differs: {a and a[0]} vs {c and c[0]}")
+        rows.writerow(("node", "iteration", "stage", "first_index_0", "A", candidate, "changed", "max_abs"))
+        for a, b in zip_longest(trace_a, trace_b):
+            if not a or not b or a[0] != b[0]:
+                raise ValueError(f"Trace order differs: {a and a[0]} vs {b and b[0]}")
             node, iteration, stage = a[0]
+            if a[0] in seen:
+                raise ValueError(f"Duplicate trace record {a[0]}")
             seen.add(a[0])
-            if stage == "final":
-                finished.add(node)
-            diff = difference(a[1], c[1])
+            if stage in ("normal_before", "normal_used"):
+                if (node, iteration) != (129, 0):
+                    raise ValueError(f"Unexpected intervention at {a[0]}")
+                normals[stage] = [struct.unpack("<3d", data) for data in (a[1], b[1])]
+            diff = difference(a[1], b[1])
             rows.writerow((*a[0], *(diff or ("", "", "", 0, 0))))
-            if stage in ("cell_pair", "cell_third", "initial_inverse_probe") or (node == 1 and stage == "initial"):
-                for label, record in zip(("A", "C"), (a, c)):
-                    (snapshots / f"{stage}-{label}.bin").write_bytes(record[1])
-            if not diff:
-                continue
-            for key in [stage] + ([f"node129_{stage}"] if node == 129 else []):
-                if key not in first:
-                    first[key] = dict(node=node, iteration=iteration, index=diff[0], A=diff[1], C=diff[2],
-                                      changed=diff[3], max_abs=diff[4])
-                    for label, record in zip(("A", "C"), (a, c)):
-                        (snapshots / f"{key}-{label}.bin").write_bytes(record[1])
-    for node in range(1, 132):
-        for stage in ("initial", "entry", "predicted"):
+            if diff and node >= 599 and stage not in first:
+                first[stage] = dict(node=node, iteration=iteration, index=diff[0], A=diff[1], candidate=diff[2],
+                                    changed=diff[3], max_abs=diff[4])
+    for node in range(599, 606):
+        for stage in ("initial", "entry", "points", "predicted"):
             if (node, 0, stage) not in seen:
                 raise ValueError(f"Missing {stage} at node {node}")
-        if (node, 1, "solution") not in seen or node not in finished:
-            raise ValueError(f"Incomplete node {node}")
-    return first
-
-
-def control_trace(root, run):
-    # Hash the exact binary prefix through normal_before, including the original AVX normal.
-    full = hashlib.sha256()
-    snapshots = root / "artifacts" / run / "control"
-    snapshots.mkdir()
-    normals = {}
-    for (node, iteration, stage), data in records(root / f"{run}.bin"):
-        full.update(f"{node} {iteration} {stage} {len(data) // 8}\n".encode("ascii"))
-        full.update(data)
-        if stage in ("normal_before", "normal_used"):
-            if node != 129 or iteration != 0 or stage in normals:
-                raise ValueError(f"Unexpected intervention at {node}, {iteration}")
-            if stage == "normal_before":
-                prefix = full.copy()
-            normals[stage] = struct.unpack("<3d", data)
-        if node == 129 and (iteration == 1 or stage in ("predicted", "final")):
-            (snapshots / f"{stage}.bin").write_bytes(data)
-        if node > 129 and stage == "final":
-            (snapshots / f"final-{node}.bin").write_bytes(data)
-    if len(normals) != 2 or not (snapshots / "final-131.bin").exists():
-        raise ValueError(f"Incomplete control trace for {run}")
-    return dict(**normals, prefix_sha256=prefix.hexdigest(), trace_sha256=full.hexdigest())
-
-
-def check_control(root, runs, controls):
-    traces = {run: control_trace(root, run) for run in runs}
-    a, c = traces["1-A"], traces["2-C"]
-    if a["normal_before"] != a["normal_used"] or c["normal_before"] != c["normal_used"]:
-        raise ValueError("A baseline normal was modified")
-    if a["normal_used"] == c["normal_used"]:
-        raise ValueError("No baseline normal difference")
-    for run in controls:
-        if traces[run]["prefix_sha256"] != c["prefix_sha256"] or traces[run]["normal_used"] != a["normal_used"]:
-            raise ValueError(f"Intervention mismatch in {run}")
-    for key in ("trace_sha256", "sha256"):
-        source = traces if key == "trace_sha256" else runs
-        if len({source[run][key] for run in controls}) != 1:
-            raise ValueError(f"Control repeats differ in {key}")
-    return traces
+        final, = [i for n, i, stage in seen if n == node and stage == "final"]
+        if not final:
+            raise ValueError(f"No iterations at node {node}")
+        for i in range(1, final + 1):
+            for stage in ("keys", "buckets", "accepted", "AtPA", "AtPB", "solution", "updated", "delta"):
+                if (node, i, stage) not in seen:
+                    raise ValueError(f"Missing {stage} at node {node}, iteration {i}")
+    generic, before = normals["normal_before"]
+    if candidate == CONTROL_RUN and before == generic:
+        raise ValueError("No AVX normal difference at node 129")
+    if normals["normal_used"] != [generic, generic if candidate == CONTROL_RUN else before]:
+        raise ValueError(f"Unexpected normal at node 129 for {candidate}")
+    return {"node129": normals, "first_in_window": first}
 
 
 def main(root):
-    from windows_lio_avx2_ab import CONTROL_RUNS
-
     artifacts = root / "artifacts"
-    runs = {run: json.loads((artifacts / run / "metrics.json").read_text()) for run in (*EXPECTED, *CONTROL_RUNS)}
+    runs = {run: json.loads((artifacts / run / "metrics.json").read_text()) for run in EXPECTED}
     reproduced = {run: runs[run]["sha256"] == digest for run, digest in EXPECTED.items()}
-    report = {"matches_uninstrumented": reproduced, "first_differences": compare(root, artifacts)}
-    report["control"] = check_control(root, runs, CONTROL_RUNS)
+    report = {"matches_previous_tum": reproduced}
+    for run in (CONTROL_RUN, "3-B"):
+        report[run] = compare(artifacts, run)
     text = json.dumps(report, indent=2, allow_nan=False)
     (artifacts / "diagnosis.json").write_text(text + "\n")
     print(text, flush=True)
-    if not all(reproduced.values()) or not report["first_differences"]:
+    if not all(reproduced.values()):
         raise RuntimeError("The diagnostic runs did not reproduce the original experiment")
-    # Keep the standard ATE failure visible even when the probes reproduce both outputs.
     return int(any(run["ate_exit_code"] != 0 for run in runs.values()))
 
 

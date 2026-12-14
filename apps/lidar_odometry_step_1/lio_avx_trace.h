@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 
 // Only the draft Windows diagnostic build includes this header. One CLI run per process.
 // Each ASCII header (one-based node, iteration, stage, count) precedes count binary64 values.
@@ -9,12 +10,22 @@ namespace lio_trace
 {
     inline int node = 0;
     inline int iteration = 0;
-    inline constexpr int last_node = 131;
+    inline constexpr int first_node = 599;
+    inline constexpr int last_node = 605;
+
+    inline bool in_window()
+    {
+        return node >= first_node && node <= last_node;
+    }
+
     inline std::vector<unsigned char> accepted;
     inline thread_local unsigned char mask = 0;
 
     inline void record(const char* stage, const std::vector<double>& values)
     {
+        // Indoor and outdoor cells are populated concurrently.
+        static std::mutex mutex;
+        std::scoped_lock lock(mutex);
         static const char* path = std::getenv("LIO_TRACE_FILE");
         if (!path)
             throw std::runtime_error("Missing LIO_TRACE_FILE");

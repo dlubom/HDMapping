@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: Test one GENERIC cell normal in MSVC AVX
+    name: Trace GENERIC, controlled AVX and AVX2 at nodes 599–605
     if: github.repository == 'dlubom/HDMapping' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/windows-lio-avx2-ab'
     runs-on: windows-latest
     timeout-minutes: 180
@@ -63,25 +63,20 @@ jobs:
         run: python scripts/windows_lio_avx2_ab.py build C
 
       - name: Build B with MSVC GENERIC and /arch:AVX2
-        if: env.LIO_AVX_DIAGNOSTIC == ''
         run: python scripts/windows_lio_avx2_ab.py build B
 
       - name: Regression 1 (A)
         run: python scripts/windows_lio_avx2_ab.py run 1-A
 
       - name: Regression 2 (C)
+        if: env.LIO_AVX_DIAGNOSTIC == ''
         run: python scripts/windows_lio_avx2_ab.py run 2-C
 
-      - name: AVX with the GENERIC normal at node 129
+      - name: Regression 2 (AVX with the GENERIC normal at node 129)
         if: env.LIO_AVX_DIAGNOSTIC == '1'
-        run: python scripts/windows_lio_avx2_ab.py run 3-fixed-C
-
-      - name: Repeat AVX with the GENERIC normal
-        if: env.LIO_AVX_DIAGNOSTIC == '1'
-        run: python scripts/windows_lio_avx2_ab.py run 4-fixed-C
+        run: python scripts/windows_lio_avx2_ab.py run 2-fixed-C
 
       - name: Regression 3 (B)
-        if: env.LIO_AVX_DIAGNOSTIC == ''
         run: python scripts/windows_lio_avx2_ab.py run 3-B
 
       - name: Regression 4 (B)

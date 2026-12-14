@@ -1137,7 +1137,7 @@ void optimize_lidar_odometry(
         tait_bryan_poses.emplace_back(pose_tait_bryan_from_affine_matrix(pose));
 
 #ifdef HDMAPPING_LIO_AVX_TRACE
-    if (lio_trace::node <= lio_trace::last_node)
+    if (lio_trace::in_window())
     {
         std::vector<double> angles;
         for (const auto& t : tait_bryan_poses)
@@ -1226,7 +1226,7 @@ void optimize_lidar_odometry(
                 table_buckets_nv_outdoor,
                 ablation_study_use_anisotropic_weighting);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-            if (lio_trace::node <= lio_trace::last_node)
+            if (lio_trace::in_window())
                 lio_trace::accepted[i] = lio_trace::mask;
 #endif
         }
@@ -1251,7 +1251,7 @@ void optimize_lidar_odometry(
     }
     HDMAP_ZONE_END(hessian_sum);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-    if (lio_trace::node <= lio_trace::last_node)
+    if (lio_trace::in_window())
     {
         lio_trace::record("accepted", std::vector<double>(lio_trace::accepted.begin(), lio_trace::accepted.end()));
         lio_trace::system_blocks("lidar_AtPA", AtPAndt, 0);
@@ -1452,7 +1452,7 @@ void optimize_lidar_odometry(
     std::vector<double> h_x;
     h_x.reserve(intermediate_trajectory.size() * 6);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-    if (lio_trace::node <= lio_trace::last_node)
+    if (lio_trace::in_window())
     {
         lio_trace::system_blocks("AtPA", AtPA, 1);
         lio_trace::vector("AtPB", AtPB);
@@ -1637,36 +1637,19 @@ bool initialize_lidar_odometry(
         Eigen::Affine3d m_last = params.m_g;
         auto tmp = worker_data[0].intermediate_trajectory;
 
-#ifdef HDMAPPING_LIO_AVX_TRACE
-        std::vector<double> relative;
-        lio_trace::poses("origin", { m_last });
-#endif
         worker_data[0].intermediate_trajectory[0] = m_last;
         for (int k = 1; k < tmp.size(); k++)
         {
             Eigen::Affine3d m_update = tmp[k - 1].inverse() * tmp[k];
             m_last = m_last * m_update;
             worker_data[0].intermediate_trajectory[k] = m_last;
-#ifdef HDMAPPING_LIO_AVX_TRACE
-            lio_trace::append(relative, m_update.matrix().topRows<3>());
-#endif
         }
-#ifdef HDMAPPING_LIO_AVX_TRACE
-        std::vector<double> inverses;
-        for (size_t k = 1; k < tmp.size(); ++k)
-            lio_trace::append(inverses, tmp[k - 1].inverse().matrix().topRows<3>());
-        lio_trace::record("initial_inverse_probe", inverses);
-        lio_trace::record("initial_relative", relative);
-#endif
         worker_data[0].intermediate_trajectory_motion_model = worker_data[0].intermediate_trajectory;
 
         auto pp = params.initial_points;
         for (int i = 0; i < pp.size(); i++)
             pp[i].point = params.m_g * pp[i].point;
 
-#ifdef HDMAPPING_LIO_AVX_TRACE
-        lio_trace::points("initial_global", pp);
-#endif
         // params.buckets_indoor.clear();
         // params.buckets_outdoor.clear();
         if (params.ablation_study_use_hierarchical_rgd)
@@ -2249,7 +2232,7 @@ bool process_worker_step_lidar_odometry_core(
 #endif
         lookup_point_buckets(iter > 0);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-        if (i < lio_trace::last_node)
+        if (lio_trace::in_window())
         {
             lio_trace::iteration = iter + 1;
             lio_trace::matches(point_buckets);
@@ -2289,7 +2272,7 @@ bool process_worker_step_lidar_odometry_core(
             table_buckets_nv_indoor,
             table_buckets_nv_outdoor);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-        if (i < lio_trace::last_node)
+        if (lio_trace::in_window())
         {
             lio_trace::poses("updated", worker_data.intermediate_trajectory);
             lio_trace::record("delta", { delta });
@@ -2546,13 +2529,12 @@ static bool compute_step_2_impl(
 
     spdlog::stopwatch stopwatch_worker;
 #ifdef HDMAPPING_LIO_AVX_TRACE
-    for (int j = 0; j < lio_trace::last_node && j < worker_data.size(); ++j)
+    for (int j = lio_trace::first_node - 1; j < lio_trace::last_node && j < worker_data.size(); ++j)
     {
         lio_trace::node = j + 1;
         lio_trace::poses("initial", worker_data[j].intermediate_trajectory);
     }
     lio_trace::node = 1;
-    lio_trace::points("initial_points", params.initial_points);
 #endif
     if (initialize_lidar_odometry(worker_data, params, ts_failure, loProgress, pause, debugMsg, lookup_stats))
     {
@@ -2573,7 +2555,7 @@ static bool compute_step_2_impl(
 #ifdef HDMAPPING_LIO_AVX_TRACE
             lio_trace::node = i + 1;
             lio_trace::iteration = 0;
-            if (i < lio_trace::last_node)
+            if (lio_trace::in_window())
             {
                 lio_trace::poses("entry", worker_data[i].intermediate_trajectory);
                 lio_trace::points("points", intermediate_points);
@@ -2651,7 +2633,7 @@ static bool compute_step_2_impl(
 
             auto tmp_worker_data = worker_data[i].intermediate_trajectory;
 #ifdef HDMAPPING_LIO_AVX_TRACE
-            if (i < lio_trace::last_node)
+            if (lio_trace::in_window())
                 lio_trace::poses("predicted", worker_data[i].intermediate_trajectory);
 #endif
 
@@ -2787,12 +2769,8 @@ static bool compute_step_2_impl(
             }
             HDMAP_ZONE_END(propagate_traj);
 #ifdef HDMAPPING_LIO_AVX_TRACE
-            if (i < lio_trace::last_node)
-            {
+            if (lio_trace::node <= lio_trace::last_node)
                 lio_trace::poses("final", worker_data[i].intermediate_trajectory);
-                if (i < 128 && worker_data.size() >= 129)
-                    lio_trace::poses("propagated_129", worker_data[128].intermediate_trajectory);
-            }
 #endif
 
             if (params.publish_trajectory)

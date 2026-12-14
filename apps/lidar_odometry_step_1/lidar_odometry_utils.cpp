@@ -108,11 +108,11 @@ void update_rgd_ray(
                 this_bucket.intensity += (points_global[i].intensity - this_bucket.intensity) / this_bucket.number_of_points;
                 const auto& curr_mean = points_global[i].point;
 #ifdef HDMAPPING_LIO_AVX_TRACE
-                // The ten changed histogram entries in run 49165239751 all refer to this indoor cell.
-                const bool watched = lio_trace::node <= 128 && b.x() == 0.1 && index_of_bucket == get_index_3d(13, -5, -11);
+                // Record both layers by resolution and packed grid key. A matched cell can predate the window.
+                const bool watched = lio_trace::node < lio_trace::last_node;
                 if (watched && this_bucket.number_of_points == 2)
                 {
-                    std::vector<double> pair;
+                    std::vector<double> pair{ b.x(), double(index_of_bucket) };
                     lio_trace::append(pair, this_bucket.mean);
                     lio_trace::append(pair, curr_mean);
                     lio_trace::record("cell_pair", pair);
@@ -162,7 +162,7 @@ void update_rgd_ray(
 #ifdef HDMAPPING_LIO_AVX_TRACE
                     if (watched)
                     {
-                        std::vector<double> third;
+                        std::vector<double> third{ b.x(), double(index_of_bucket) };
                         lio_trace::append(third, curr_mean);
                         lio_trace::append(third, this_bucket.cov);
                         lio_trace::append(third, eigen_solver.eigenvalues());

@@ -25,7 +25,7 @@ ARCHIVE_MD5 = "f965681f362701e48b4631e95e54bd10"
 MAX_ATE_M = "0.001"
 ARCH_FLAGS = {"A": "", "C": "/arch:AVX", "B": "/arch:AVX2"}
 RUN_ORDER = ("1-A", "2-C", "3-B", "4-B", "5-C", "6-A")
-CONTROL_RUNS = ("3-fixed-C", "4-fixed-C")
+CONTROL_RUN = "2-fixed-C"
 TIMERS = ("regression_s", "step1_s", "odometry_s")
 
 
@@ -274,15 +274,15 @@ def regression(root, artifacts, run_id):
     raw = recording / "trial-1" / "hdmapping-raw"
     env = os.environ.copy()
     env.pop("LIO_REFERENCE_NORMAL", None)
-    if run_id in CONTROL_RUNS:
+    if run_id == CONTROL_RUN:
         env["LIO_REFERENCE_NORMAL"] = str(artifacts / "generic-normal.bin")
     if os.getenv("LIO_AVX_DIAGNOSTIC"):
-        env["LIO_TRACE_FILE"] = str(root / f"{run_id}.bin")
+        env["LIO_TRACE_FILE"] = str(evidence / "trace.bin")
     step1_s, _ = logged([binary, raw], evidence / "step1.log", env=env)
     if run_id == "1-A" and os.getenv("LIO_AVX_DIAGNOSTIC"):
         from lio_avx_trace import records
 
-        normal = next(data for key, data in records(root / "1-A.bin") if key == (129, 0, "normal_before"))
+        normal = next(data for key, data in records(evidence / "trace.bin") if key == (129, 0, "normal_before"))
         if len(normal) != 24:
             raise ValueError("Expected three binary64 coordinates")
         (artifacts / "generic-normal.bin").write_bytes(normal)
@@ -336,7 +336,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("runner")
     commands.add_parser("build").add_argument("variant", choices=ARCH_FLAGS)
-    commands.add_parser("run").add_argument("run_id", choices=RUN_ORDER + CONTROL_RUNS)
+    commands.add_parser("run").add_argument("run_id", choices=RUN_ORDER + (CONTROL_RUN,))
     commands.add_parser("summarize")
     args = parser.parse_args()
     root = Path(os.environ["RUNNER_TEMP"]) / "lio-avx2"
