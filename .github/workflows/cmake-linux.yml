@@ -13,7 +13,7 @@ env:
   BUILD_TYPE: Release
   ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
   LSAN_OPTIONS: exitcode=23
-  UBSAN_OPTIONS: print_stacktrace=1
+  UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
   ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
 
 jobs:
@@ -71,7 +71,7 @@ jobs:
       run: |
         sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18
         flags="-fsanitize=address,undefined -fno-omit-frame-pointer"
-        cmake -B sanitized -DBUILD_TESTING=ON -DHD_CPU_OPTIMIZATION=GENERIC \
+        cmake -B sanitized -DBUILD_TESTING=ON -DBUILD_WITH_CLI_TOOLS=ON -DHD_CPU_OPTIMIZATION=GENERIC \
           -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
           -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG"
 
@@ -85,21 +85,103 @@ jobs:
         for symbol in __asan_init __ubsan_handle_type_mismatch __lsan_do_leak_check; do
           grep -m1 "$symbol" "$RUNNER_TEMP/symbols"
         done
+        echo "$GITHUB_WORKSPACE/sanitized/bin" >> "$GITHUB_PATH"
+        echo "RAW=$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw" >> "$GITHUB_ENV"
+        echo "SAMPLE=$RUNNER_TEMP/short" >> "$GITHUB_ENV"
+        echo "SESSION=$RUNNER_TEMP/short/lio_result_0/session.mjs" >> "$GITHUB_ENV"
 
     - name: CTest with ASan, UBSan and LSan
       if: steps.sanitized.outcome == 'success'
-      shell: bash
-      run: |
-        ctest --test-dir sanitized --no-tests=error --verbose 2>&1 | tee "$RUNNER_TEMP/ctest.log"
-        ! grep -F 'runtime error:' "$RUNNER_TEMP/ctest.log"
+      run: ctest --test-dir sanitized --no-tests=error --verbose
 
     - name: Step 1 with ASan, UBSan and LSan on two calibration-room chunks
       if: ${{ !cancelled() && steps.sanitized.outcome == 'success' }}
-      shell: bash
+      id: short
       run: |
-        raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
-        sample=$(mktemp -d)
-        cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$sample/"
-        sanitized/bin/lidar_odometry_step_1 "$sample" 2>&1 | tee "$RUNNER_TEMP/step1.log"
-        test -s "$sample/lio_result_0/session.mjs"
-        ! grep -F 'runtime error:' "$RUNNER_TEMP/step1.log"
+        mkdir "$SAMPLE"
+        cp "$RAW"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$SAMPLE/"
+        lidar_odometry_step_1 "$SAMPLE"
+        test -s "$SESSION"
+
+    - name: Build sanitized session and conversion tools
+      if: ${{ !cancelled() && steps.sanitized.outcome == 'success' }}
+      id: tools
+      run: |
+        cmake --build sanitized --parallel 2 --target multi_view_tls_registration_step_2 \
+          step3_session_test session_to_mcap session_intensity_panoramas \
+          laz_to_mcap mcap_to_laz laz_to_bag bag_to_laz laz_to_pcd pcd_to_laz
+
+    - name: Step 2 session to global LAZ and trajectory
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.short.outcome == 'success' }}
+      run: |
+        multi_view_tls_registration_step_2 "$SESSION" --export "$RUNNER_TEMP/export"
+        test -s "$RUNNER_TEMP/export/all_step_2.laz"
+        test -s "$RUNNER_TEMP/export/trajectories.csv"
+
+    - name: Step 3 align two sessions to a common origin and export TUM
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.short.outcome == 'success' }}
+      run: |
+        mkdir "$RUNNER_TEMP/second" "$RUNNER_TEMP/sessions"
+        cp "$RAW"/{imu000{2,3}.csv,lidar000{2,3}.{laz,sn},status000{2,3}.json} "$RUNNER_TEMP/second/"
+        lidar_odometry_step_1 "$RUNNER_TEMP/second"
+        cd "$RUNNER_TEMP"
+        cp -R short/lio_result_0 sessions/first
+        cp -R second/lio_result_0 sessions/second
+        step3_session_test "$RUNNER_TEMP"/sessions/{first,second}/session.mjs
+        for name in first second; do
+          awk 'NF != 8 {exit 1} END {if (!NR) exit 1}' "tum/${name}_trajectory_tum.txt"
+        done
+
+    - name: Processed session with raw IMU to MCAP
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.short.outcome == 'success' }}
+      run: |
+        session_to_mcap "$SESSION" "$RUNNER_TEMP/session.mcap" --raw-dir "$SAMPLE"
+        test -s "$RUNNER_TEMP/session.mcap"
+
+    - name: Cached session to intensity panoramas
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.short.outcome == 'success' }}
+      run: |
+        session_intensity_panoramas "$SESSION" "$RUNNER_TEMP/panoramas" --every 2
+        test -s "$RUNNER_TEMP/panoramas/frames.csv"
+
+    - name: Mandeye to ROS 2 MCAP and back
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+      run: |
+        cd "$RUNNER_TEMP"
+        laz_to_mcap "$SAMPLE" raw.mcap
+        mcap_to_laz raw.mcap from_mcap
+        test -s from_mcap/lidar0000.laz
+        test -s from_mcap/imu0000.csv
+
+    - name: Mandeye to ROS 1 bag and back
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+      run: |
+        cd "$RUNNER_TEMP"
+        laz_to_bag "$SAMPLE" raw.bag
+        bag_to_laz raw.bag from_bag
+        test -s from_bag/lidar0000.laz
+        test -s from_bag/imu0000.csv
+
+    - name: LAZ to PCD and back
+      if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+      run: |
+        cd "$RUNNER_TEMP"
+        laz_to_pcd "$SAMPLE/lidar0000.laz" scan.pcd
+        pcd_to_laz scan.pcd restored.laz
+        laz_to_pcd restored.laz restored.pcd
+        count=$(grep -am1 '^POINTS [1-9]' scan.pcd)
+        grep -am1 -xF "$count" restored.pcd
+
+    - name: Sanitized Step 1 on the full recording including the sliding-window reset
+      if: ${{ !cancelled() && steps.sanitized.outcome == 'success' }}
+      id: full
+      run: |
+        test ! -e "$RAW/lio_result_1"
+        lidar_odometry_step_1 "$RAW"
+        test -s "$RAW/lio_result_1/session.mjs"
+
+    - name: Compare sanitized trajectory with the Linux golden trajectory
+      if: ${{ !cancelled() && steps.full.outcome == 'success' }}
+      run: |
+        python scripts/lio_to_tum.py "$RAW/lio_result_1" "$RUNNER_TEMP/sanitized.tum"
+        python scripts/lio_ate.py tests/golden/calibration-room-trial-1-Linux.tum "$RUNNER_TEMP/sanitized.tum" --max-ate-m 0.001
