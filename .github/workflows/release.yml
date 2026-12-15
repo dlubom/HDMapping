@@ -1,0 +1,30 @@
+name: Release packages
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: ./.github/workflows/python-quality.yml
+
+  bindings-linux:
+    uses: ./.github/workflows/python-bindings-linux.yml
+
+  bindings-windows:
+    uses: ./.github/workflows/python-bindings-windows.yml
+
+  debian:
+    needs: [quality, bindings-linux, bindings-windows]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/cmake-linux-deb.yml
+
+  windows:
+    needs: [quality, bindings-linux, bindings-windows]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/windows.yml

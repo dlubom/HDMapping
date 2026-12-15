@@ -35,9 +35,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("golden", help="reference TUM trajectory")
     parser.add_argument("candidate", help="TUM trajectory to check")
-    parser.add_argument("--max-ate-m", type=float, default=0.001, help="largest accepted position RMSE in metres (default 0.001)")
     parser.add_argument(
-        "--max-dt-s", type=float, default=1e-5, help="largest accepted timestamp difference between paired poses (default 1e-5)"
+        "--max-ate-m", type=float, default=0.001, help="largest accepted position RMSE in metres (default 0.001)"
+    )
+    parser.add_argument(
+        "--max-dt-s",
+        type=float,
+        default=1e-5,
+        help="largest accepted timestamp difference between paired poses (default 1e-5)",
     )
     args = parser.parse_args()
 

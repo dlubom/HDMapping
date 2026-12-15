@@ -41,7 +41,7 @@ def resample_series(files, rate_hz):
 
     Returns {path: (header, rows)} with each output row assigned to the file
     that held the first sample of its window."""
-    period_ns = int(round(1e9 / rate_hz))
+    period_ns = round(1e9 / rate_hz)
     header = None
     samples = []  # (timestamp_ns, file_index, row)
     for i, path in enumerate(files):
@@ -53,7 +53,7 @@ def resample_series(files, rate_hz):
         samples.extend((int(r[0]), i, r) for r in rows)
 
     out = {path: (header or [], []) for path in files}
-    if not samples:
+    if not samples or header is None:
         return out
 
     ts_cols = [header.index(c) for c in TIME_COLUMNS if c in header]
@@ -108,8 +108,7 @@ def write_csv(path, header, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
         f.write(" ".join(header) + "\n")
-        for r in rows:
-            f.write(" ".join(r) + "\n")
+        f.writelines(" ".join(r) + "\n" for r in rows)
 
 
 def link_or_copy(src, dst):
@@ -161,7 +160,9 @@ def process(series, rate_hz, out_path_for):
 def main():
     parser = argparse.ArgumentParser(description="Resample Mandeye IMU CSV files to a lower rate by averaging.")
     parser.add_argument("inputs", nargs="+", type=Path, help="scan folder, or IMU CSV files")
-    parser.add_argument("-o", "--output", type=Path, help="output folder (default for a scan folder: <folder>_imu<rate>hz)")
+    parser.add_argument(
+        "-o", "--output", type=Path, help="output folder (default for a scan folder: <folder>_imu<rate>hz)"
+    )
     parser.add_argument("--rate", type=float, default=200.0, help="output rate in Hz (default: 200)")
     args = parser.parse_args()
 

@@ -28,9 +28,12 @@ def read_csv(path):
     """Returns a dict column name -> list of floats."""
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
-        columns = {name: [] for name in reader.fieldnames}
+        names = reader.fieldnames
+        if names is None:
+            raise TypeError("CSV has no header")
+        columns = {name: [] for name in names}
         for row in reader:
-            for name in reader.fieldnames:
+            for name in names:
                 try:
                     columns[name].append(float(row[name]))
                 except (TypeError, ValueError):
@@ -63,12 +66,14 @@ def main():
     )
     parser.add_argument("--ellipse-step", type=int, default=0, help="draw every n-th ellipse (default: ~200 ellipses)")
     parser.add_argument("--log", action="store_true", help="logarithmic colour scale and sigma axes")
-    parser.add_argument("--output", help="save the figures to this file (a _time suffix for the second) instead of showing them")
+    parser.add_argument(
+        "--output", help="save the figures to this file (a _time suffix for the second) instead of showing them"
+    )
     args = parser.parse_args()
 
     try:
-        import numpy as np
         import matplotlib
+        import numpy as np
 
         if args.output:
             matplotlib.use("Agg")
@@ -104,7 +109,9 @@ def main():
         for p in PARAMETERS[3:]:
             v = sigma_deg[p][np.isfinite(sigma_deg[p])]
             if v.size:
-                print(f"  sigma_{p} [deg]: median {np.median(v):.5f}, 95% {np.percentile(v, 95):.5f}, max {v.max():.5f}")
+                print(
+                    f"  sigma_{p} [deg]: median {np.median(v):.5f}, 95% {np.percentile(v, 95):.5f}, max {v.max():.5f}"
+                )
 
     # --- top view
     fig, ax = plt.subplots(figsize=(10, 8))

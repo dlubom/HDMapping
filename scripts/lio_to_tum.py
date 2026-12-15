@@ -26,7 +26,10 @@ def read_poses(path):
     poses = {}
     pos = 1
     for _ in range(count):
-        index = int(re.search(r"(\d+)", Path(tokens[pos]).stem).group(1))
+        match = re.search(r"(\d+)", Path(tokens[pos]).stem)
+        if match is None:
+            raise ValueError(f"No chunk index in {tokens[pos]!r}")
+        index = int(match.group(1))
         values = [float(v) for v in tokens[pos + 1 : pos + 17]]
         poses[index] = [values[r * 4 : r * 4 + 4] for r in range(4)]
         pos += 17

@@ -156,7 +156,11 @@ def recordings_in(folder: Path) -> list[Path]:
     """The .bag and .mcap files below folder, smallest first."""
     if not folder.exists():
         return []
-    files = [p for p in folder.rglob("*") if p.suffix in (".bag", ".mcap") and p.is_file() and not p.stem.endswith("_recovered")]
+    files = [
+        p
+        for p in folder.rglob("*")
+        if p.suffix in (".bag", ".mcap") and p.is_file() and not p.stem.endswith("_recovered")
+    ]
     return sorted(files, key=lambda p: p.stat().st_size)
 
 
@@ -253,14 +257,18 @@ def rewrite_mcap(source: Path, target: Path, compression: str, start_ns: int = 0
         writer.start(profile=header.profile, library="hdmapping-bag-campaign")
         schemas: dict[int, int] = {}
         channels: dict[int, int] = {}
-        for schema, channel, message in reader.iter_messages(start_time=start_ns, ending_before=end_ns, log_time_order=True):
+        for schema, channel, message in reader.iter_messages(
+            start_time=start_ns, ending_before=end_ns, log_time_order=True
+        ):
             if schema and schema.id not in schemas:
                 schemas[schema.id] = writer.register_schema(schema.name, schema.encoding, schema.data)
             if channel.id not in channels:
                 channels[channel.id] = writer.register_channel(
                     channel.topic, channel.message_encoding, schemas.get(channel.schema_id, 0), channel.metadata
                 )
-            writer.add_message(channels[channel.id], message.log_time, message.data, message.publish_time, message.sequence)
+            writer.add_message(
+                channels[channel.id], message.log_time, message.data, message.publish_time, message.sequence
+            )
         writer.finish()
 
 
@@ -287,9 +295,11 @@ def recover_mcap(source: Path, target: Path) -> int:
                         record.topic, record.message_encoding, schemas.get(record.schema_id, 0), record.metadata
                     )
                 elif isinstance(record, Message) and record.channel_id in channels:
-                    writer.add_message(channels[record.channel_id], record.log_time, record.data, record.publish_time, record.sequence)
+                    writer.add_message(
+                        channels[record.channel_id], record.log_time, record.data, record.publish_time, record.sequence
+                    )
                     count += 1
-        except Exception as error:  # the cut: a record or chunk that ends early
+        except Exception as error:  # noqa: BLE001 - decoder backends use different errors for truncated chunks.
             log(f"{source.name}: stopped at the cut ({type(error).__name__}: {error})")
         writer.finish()
     partial.rename(target)
@@ -437,12 +447,16 @@ def run_step1(step1: Path, params: Path | None, folder: Path, timeout_s: float, 
     if full and not result.status:
         result.status = f"exit {process.returncode} after {time.monotonic() - start:.0f} s"
     elif not result.status:
-        result.status = "loaded" if result.total_s is not None else f"failed (exit {process.returncode}), see {log_file.name}"
+        result.status = (
+            "loaded" if result.total_s is not None else f"failed (exit {process.returncode}), see {log_file.name}"
+        )
 
     if not full:  # the run's lio_result_*, preview/ and cache/
         for entry in set(folder.iterdir()) - before:
             shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(missing_ok=True)
-    log(f"  {result.status}: total {result.total_s} s (IMU {result.imu_s} s), {result.points} points, {result.imu_samples} IMU samples")
+    log(
+        f"  {result.status}: total {result.total_s} s (IMU {result.imu_s} s), {result.points} points, {result.imu_samples} IMU samples"
+    )
     return result
 
 
@@ -505,23 +519,37 @@ def find_step1(explicit: str | None) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("steps", nargs="*", help="download, prepare, run (default: all three)")
-    parser.add_argument("--data", default=str(Path.home() / "hdmapping_bag_campaign"), help="working folder (default: %(default)s)")
+    parser.add_argument(
+        "--data", default=str(Path.home() / "hdmapping_bag_campaign"), help="working folder (default: %(default)s)"
+    )
     parser.add_argument("--step1", help="lidar_odometry_step_1 executable (default: found in build/)")
-    parser.add_argument("--large", action="store_true", help="include the large recordings (Hilti 2022, 6.3 GB download)")
+    parser.add_argument(
+        "--large", action="store_true", help="include the large recordings (Hilti 2022, 6.3 GB download)"
+    )
     parser.add_argument("--only", nargs="+", help="only these recordings (names as in --list)")
     parser.add_argument("--variants", nargs="+", help="only these variants, e.g. ros1_bz2 mcap_zstd")
-    parser.add_argument("--full", action="store_true", help="let step 1 process every variant to the end instead of stopping after loading")
     parser.add_argument(
-        "--default-params", action="store_true", help="run step 1 with its defaults (skip_first_file on: split recordings then load fewer points)"
+        "--full",
+        action="store_true",
+        help="let step 1 process every variant to the end instead of stopping after loading",
     )
-    parser.add_argument("--timeout", type=float, default=3600, help="seconds one variant may take (default: %(default)s)")
+    parser.add_argument(
+        "--default-params",
+        action="store_true",
+        help="run step 1 with its defaults (skip_first_file on: split recordings then load fewer points)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=3600, help="seconds one variant may take (default: %(default)s)"
+    )
     parser.add_argument("--list", action="store_true", help="list the recordings and exit")
     args = parser.parse_args()
 
     recordings = [r for r in RECORDINGS if (args.large or not r.large) and (not args.only or r.name in args.only)]
     if args.list:
         for r in RECORDINGS:
-            print(f"{r.name:20} {r.size_mb:6} MB  {r.license:16} {'(--large) ' if r.large else ''}{r.note}\n{'':20} {r.url}")
+            print(
+                f"{r.name:20} {r.size_mb:6} MB  {r.license:16} {'(--large) ' if r.large else ''}{r.note}\n{'':20} {r.url}"
+            )
         return 0
     steps = args.steps or ["download", "prepare", "run"]
     if unknown := set(steps) - {"download", "prepare", "run"}:

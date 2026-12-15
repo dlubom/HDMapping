@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 
-
 # ============================================================================
 # Configuration
 # ============================================================================
@@ -25,13 +24,9 @@ SUBMODULES_ROOT = os.path.join(REPO_ROOT, SUBMODULES_DIR)
 # Git helpers
 # ============================================================================
 
+
 def run_git(args, cwd, quiet=False):
-    result = subprocess.run(
-        ["git"] + args,
-        cwd=cwd,
-        text=True,
-        capture_output=True,
-    )
+    result = subprocess.run(["git"] + args, cwd=cwd, text=True, capture_output=True, check=False)
 
     if result.returncode != 0:
         if not quiet:
@@ -48,6 +43,7 @@ def run_git(args, cwd, quiet=False):
 # ============================================================================
 # Submodules
 # ============================================================================
+
 
 def get_submodules():
     output = run_git(
@@ -71,15 +67,12 @@ def get_submodules():
 
         # Extract submodule name from:
         # submodule.NAME.path
-        name = key[len("submodule."):-len(".path")]
+        name = key[len("submodule.") : -len(".path")]
 
         path = os.path.normpath(path)
 
         # Only include submodules located inside SUBMODULES_DIR.
-        if (
-            path == SUBMODULES_DIR
-            or path.startswith(SUBMODULES_DIR + os.sep)
-        ):
+        if path == SUBMODULES_DIR or path.startswith(SUBMODULES_DIR + os.sep):
             submodules.append((name, path))
 
     return submodules
@@ -102,6 +95,7 @@ def get_branch(submodule_name):
 # ============================================================================
 # Update
 # ============================================================================
+
 
 def update_submodule(submodule_name, submodule_path):
     submodule_dir = os.path.join(REPO_ROOT, submodule_path)
@@ -137,6 +131,7 @@ def update_submodule(submodule_name, submodule_path):
                 submodule_path,
             ],
             cwd=REPO_ROOT,
+            check=False,
         )
 
         if result.returncode != 0:
@@ -148,10 +143,7 @@ def update_submodule(submodule_name, submodule_path):
     # Fetch
     # ------------------------------------------------------------------------
 
-    result = subprocess.run(
-        ["git", "fetch", "origin"],
-        cwd=submodule_dir,
-    )
+    result = subprocess.run(["git", "fetch", "origin"], cwd=submodule_dir, check=False)
 
     if result.returncode != 0:
         print("ERROR: fetch failed")
@@ -178,10 +170,7 @@ def update_submodule(submodule_name, submodule_path):
         else:
             print("Switching:", current_branch, "->", branch)
 
-        result = subprocess.run(
-            ["git", "checkout", branch],
-            cwd=submodule_dir,
-        )
+        result = subprocess.run(["git", "checkout", branch], cwd=submodule_dir, check=False)
 
         if result.returncode != 0:
             # Local branch does not exist.
@@ -195,6 +184,7 @@ def update_submodule(submodule_name, submodule_path):
                     "origin/" + branch,
                 ],
                 cwd=submodule_dir,
+                check=False,
             )
 
             if result.returncode != 0:
@@ -241,6 +231,7 @@ def update_submodule(submodule_name, submodule_path):
             branch,
         ],
         cwd=submodule_dir,
+        check=False,
     )
 
     if result.returncode != 0:
@@ -282,6 +273,7 @@ def update_submodule(submodule_name, submodule_path):
 # ============================================================================
 # Main
 # ============================================================================
+
 
 def main():
     if not os.path.isdir(os.path.join(REPO_ROOT, ".git")):

@@ -84,3 +84,8 @@ imgui.ini
 
 # MacOS directory metadata
 .DS_Store
+
+# Python development environment
+.venv/
+.pytest_cache/
+.ruff_cache/
