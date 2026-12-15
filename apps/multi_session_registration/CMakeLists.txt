@@ -60,3 +60,13 @@ if (MSVC)
 endif()
 
 hdmapping_install_app(multi_session_registration_step_3)
+
+if(BUILD_TESTING)
+    # Exercise the existing headless Step 3 entry point on disposable session copies.
+    add_executable(step3_session_test EXCLUDE_FROM_ALL multi_session_registration_no_gui.cpp)
+    target_compile_definitions(step3_session_test PRIVATE WITH_GUI=0)
+    target_include_directories(step3_session_test PRIVATE
+        $<TARGET_PROPERTY:multi_session_registration_step_3,INCLUDE_DIRECTORIES>)
+    target_link_libraries(step3_session_test PRIVATE core_no_gui core_pfd vqf
+        ${PLATFORM_LASZIP_LIB} ${PLATFORM_MISCELLANEOUS_LIBS} spdlog::spdlog)
+endif()

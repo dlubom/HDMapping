@@ -9,13 +9,14 @@ project(lidar_odometry_step_1_tests)
 # undefined) instead of the whole lidar_odometry_step_1 app, so the include
 # dirs/link libraries below are the subset that TU actually needs: laszip and
 # TBB because load_point_cloud()/decimate() (compiled into the same TU) use
-# them even though the tests never call those functions, core_no_gui for
+# them, core_no_gui for
 # Core/ndt.h & Core/hash_utils.h symbols, and vqf/Fusion/unordered_dense/
 # spdlog/UTL for the rest of lidar_odometry_utils.h's includes. Uses doctest,
 # same as shared/tests.
 add_executable(lidar_odometry_step_1_tests
     test_mlvx_calib.cpp
     test_lidar_gaps.cpp
+    test_laz_cache.cpp
     test_plan_nodes.cpp
     test_imu_load.cpp
     ../lidar_odometry_utils.cpp
