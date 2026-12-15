@@ -4,13 +4,17 @@ name: Build with bundled libraries on Ubuntu
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "codex/step1-sanitizers" ]
   pull_request:
     branches: [ "main" ]
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: Release
+  ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+  LSAN_OPTIONS: exitcode=23
+  UBSAN_OPTIONS: print_stacktrace=1
+  ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
 
 jobs:
   build:
@@ -57,3 +61,45 @@ jobs:
       uses: ./.github/actions/lio-regression
       with:
         build-dir: ${{github.workspace}}/build
+
+    - name: Configure Clang with ASan, UBSan and integrated LSan
+      if: github.repository == 'dlubom/HDMapping' && github.ref == 'refs/heads/codex/step1-sanitizers'
+      id: configure_sanitizers
+      env:
+        CC: clang-18
+        CXX: clang++-18
+      run: |
+        sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18
+        flags="-fsanitize=address,undefined -fno-omit-frame-pointer"
+        cmake -B sanitized -DBUILD_TESTING=ON -DHD_CPU_OPTIMIZATION=GENERIC \
+          -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG"
+
+    - name: Build sanitized tests and Step 1
+      if: steps.configure_sanitizers.outcome == 'success'
+      id: sanitized
+      run: |
+        cmake --build sanitized --parallel 2 --target hdmapping_shared_tests hdmapping_core_tests \
+          calib_core_tests lidar_odometry_step_1_tests hdmapping_rosbags_tests lidar_odometry_step_1
+        nm sanitized/bin/lidar_odometry_step_1 > "$RUNNER_TEMP/symbols"
+        for symbol in __asan_init __ubsan_handle_type_mismatch __lsan_do_leak_check; do
+          grep -m1 "$symbol" "$RUNNER_TEMP/symbols"
+        done
+
+    - name: CTest with ASan, UBSan and LSan
+      if: steps.sanitized.outcome == 'success'
+      shell: bash
+      run: |
+        ctest --test-dir sanitized --no-tests=error --verbose 2>&1 | tee "$RUNNER_TEMP/ctest.log"
+        ! grep -F 'runtime error:' "$RUNNER_TEMP/ctest.log"
+
+    - name: Step 1 with ASan, UBSan and LSan on two calibration-room chunks
+      if: ${{ !cancelled() && steps.sanitized.outcome == 'success' }}
+      shell: bash
+      run: |
+        raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
+        sample=$(mktemp -d)
+        cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$sample/"
+        sanitized/bin/lidar_odometry_step_1 "$sample" 2>&1 | tee "$RUNNER_TEMP/step1.log"
+        test -s "$sample/lio_result_0/session.mjs"
+        ! grep -F 'runtime error:' "$RUNNER_TEMP/step1.log"
