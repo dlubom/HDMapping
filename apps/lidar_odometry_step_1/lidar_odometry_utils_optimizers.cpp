@@ -11,6 +11,9 @@
 #include <Core/export_laz.h>
 #include <Core/hash_utils.h>
 #include <Core/imu_preintegration.h>
+#ifdef HDMAPPING_LIO_AVX_TRACE
+#include "lio_avx_trace.h"
+#endif
 
 const double DEG_TO_RAD = M_PI / 180.0f;
 const double RAD_TO_DEG = 180.0f / M_PI;
@@ -854,6 +857,9 @@ static void add_indoor_hessian_contribution(
     // indoor_bucket.numb
     /////
 
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    lio_trace::mask |= 1;
+#endif
     out_AtPA += AtPA;
     out_AtPB += AtPB;
 }
@@ -977,6 +983,9 @@ static void add_outdoor_hessian_contribution(
         }
     }
 
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    lio_trace::mask |= 2;
+#endif
     out_AtPA += AtPA;
     out_AtPB += AtPB;
 }
@@ -1127,6 +1136,15 @@ void optimize_lidar_odometry(
     for (const auto& pose : intermediate_trajectory)
         tait_bryan_poses.emplace_back(pose_tait_bryan_from_affine_matrix(pose));
 
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    if (lio_trace::in_window())
+    {
+        std::vector<double> angles;
+        for (const auto& t : tait_bryan_poses)
+            angles.insert(angles.end(), { t.pose.om, t.pose.fi, t.pose.ka, t.sin_om, t.cos_om, t.sin_fi, t.cos_fi, t.sin_ka, t.cos_ka });
+        lio_trace::record("angles", angles);
+    }
+#endif
     HDMAP_ZONE_END(pre_hessian);
 
     HDMAP_ZONE_BEGIN(hessian_compute, "hessian_compute");
@@ -1188,6 +1206,9 @@ void optimize_lidar_odometry(
         for (size_t i = begin; i < end; ++i)
         {
             const int pose = intermediate_points[i].index_pose;
+#ifdef HDMAPPING_LIO_AVX_TRACE
+            lio_trace::mask = 0;
+#endif
             compute_hessian(
                 intermediate_points[i],
                 point_buckets[i],
@@ -1204,6 +1225,10 @@ void optimize_lidar_odometry(
                 table_buckets_nv_indoor,
                 table_buckets_nv_outdoor,
                 ablation_study_use_anisotropic_weighting);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+            if (lio_trace::in_window())
+                lio_trace::accepted[i] = lio_trace::mask;
+#endif
         }
     };
 
@@ -1225,6 +1250,14 @@ void optimize_lidar_odometry(
         }
     }
     HDMAP_ZONE_END(hessian_sum);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    if (lio_trace::in_window())
+    {
+        lio_trace::record("accepted", std::vector<double>(lio_trace::accepted.begin(), lio_trace::accepted.end()));
+        lio_trace::system_blocks("lidar_AtPA", AtPAndt, 0);
+        lio_trace::vector("lidar_AtPB", AtPBndt);
+    }
+#endif
     HDMAP_ZONE_END(hessian_compute);
 
     HDMAP_ZONE_BEGIN(post_hessian, "post_hessian");
@@ -1418,6 +1451,15 @@ void optimize_lidar_odometry(
     Eigen::SparseMatrix<double> x = solver.solve(AtPB);
     std::vector<double> h_x;
     h_x.reserve(intermediate_trajectory.size() * 6);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    if (lio_trace::in_window())
+    {
+        lio_trace::system_blocks("AtPA", AtPA, 1);
+        lio_trace::vector("AtPB", AtPB);
+        lio_trace::vector("factor_D", solver.vectorD());
+        lio_trace::vector("solution", x);
+    }
+#endif
 
     for (int k = 0; k < x.outerSize(); ++k)
         for (Eigen::SparseMatrix<double>::InnerIterator it(x, k); it; ++it)
@@ -2173,7 +2215,29 @@ bool process_worker_step_lidar_odometry_core(
         // bucket pointers kept from the previous iteration stay valid
         std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
 
+#ifdef HDMAPPING_LIO_AVX_TRACE
+        // One intervention after map construction, before the first lookup and histogram at node 129.
+        if (i == 128 && iter == 0)
+        {
+            auto& normal = params.buckets_indoor.at(get_index_3d(13, -5, -11)).normal_vector;
+            lio_trace::record("normal_before", { normal.x(), normal.y(), normal.z() });
+            if (const char* path = std::getenv("LIO_REFERENCE_NORMAL"))
+            {
+                std::ifstream input(std::filesystem::path(path), std::ios::binary);
+                if (!input.read(reinterpret_cast<char*>(normal.data()), 3 * sizeof(double)) || !normal.allFinite())
+                    throw std::runtime_error("Cannot read GENERIC normal");
+            }
+            lio_trace::record("normal_used", { normal.x(), normal.y(), normal.z() });
+        }
+#endif
         lookup_point_buckets(iter > 0);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+        if (lio_trace::in_window())
+        {
+            lio_trace::iteration = iter + 1;
+            lio_trace::matches(point_buckets);
+        }
+#endif
 
         iter_end = iter;
         delta = 100000.0;
@@ -2207,6 +2271,13 @@ bool process_worker_step_lidar_odometry_core(
             params.convergence_delta_threshold_outer_rgd,
             table_buckets_nv_indoor,
             table_buckets_nv_outdoor);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+        if (lio_trace::in_window())
+        {
+            lio_trace::poses("updated", worker_data.intermediate_trajectory);
+            lio_trace::record("delta", { delta });
+        }
+#endif
         if (delta < params.convergence_delta_threshold)
         {
             // spdlog::info("finished at iteration {}/{}", iter + 1, params.nr_iter);
@@ -2457,6 +2528,14 @@ static bool compute_step_2_impl(
     PointsGlobalSpill spill(params); // a spill directory set: points_global lives in this call's file, removed at the end
 
     spdlog::stopwatch stopwatch_worker;
+#ifdef HDMAPPING_LIO_AVX_TRACE
+    for (int j = lio_trace::first_node - 1; j < lio_trace::last_node && j < worker_data.size(); ++j)
+    {
+        lio_trace::node = j + 1;
+        lio_trace::poses("initial", worker_data[j].intermediate_trajectory);
+    }
+    lio_trace::node = 1;
+#endif
     if (initialize_lidar_odometry(worker_data, params, ts_failure, loProgress, pause, debugMsg, lookup_stats))
     {
         if (params.publish_processing_head && !worker_data.empty() && !worker_data.front().intermediate_trajectory.empty())
@@ -2473,6 +2552,15 @@ static bool compute_step_2_impl(
             spdlog::stopwatch stopwatch_worker_load_vector_data;
             load_intermediate_points(worker_data[i], intermediate_points);
             const double elapsed_seconds_load_vector_data = stopwatch_worker_load_vector_data.elapsed().count();
+#ifdef HDMAPPING_LIO_AVX_TRACE
+            lio_trace::node = i + 1;
+            lio_trace::iteration = 0;
+            if (lio_trace::in_window())
+            {
+                lio_trace::poses("entry", worker_data[i].intermediate_trajectory);
+                lio_trace::points("points", intermediate_points);
+            }
+#endif
 
             if (pause)
             {
@@ -2544,6 +2632,10 @@ static bool compute_step_2_impl(
                 params.publish_trajectory(worker_data, false);
 
             auto tmp_worker_data = worker_data[i].intermediate_trajectory;
+#ifdef HDMAPPING_LIO_AVX_TRACE
+            if (lio_trace::in_window())
+                lio_trace::poses("predicted", worker_data[i].intermediate_trajectory);
+#endif
 
             worker_data[i].intermediate_trajectory_motion_model = worker_data[i].intermediate_trajectory;
 
@@ -2676,6 +2768,10 @@ static bool compute_step_2_impl(
                 }
             }
             HDMAP_ZONE_END(propagate_traj);
+#ifdef HDMAPPING_LIO_AVX_TRACE
+            if (lio_trace::node <= lio_trace::last_node)
+                lio_trace::poses("final", worker_data[i].intermediate_trajectory);
+#endif
 
             if (params.publish_trajectory)
                 params.publish_trajectory(worker_data, false);
