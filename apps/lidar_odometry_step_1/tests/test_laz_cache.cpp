@@ -1,23 +1,35 @@
 #include <doctest.h>
 
 #include "../lidar_odometry_utils.h"
+#include <Core/point_cloud.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 
-TEST_CASE("LAZ points round-trip through the Step 1 cache" * doctest::skip(std::getenv("HDMAPPING_TEST_LAZ") == nullptr))
+// The checksum-pinned calibration-room trial-1, lidar0000.laz. A short read can return a non-empty prefix.
+namespace
 {
-    const auto* input = std::getenv("HDMAPPING_TEST_LAZ");
-    REQUIRE(input != nullptr);
+    const char* const input = std::getenv("HDMAPPING_TEST_LAZ");
+}
+
+TEST_CASE("Core reads the entire calibration-room scan" * doctest::skip(input == nullptr))
+{
+    PointCloud cloud;
+    REQUIRE(cloud.load_pc(input, false));
+    CHECK(cloud.points_local.size() == 2'002'656);
+}
+
+TEST_CASE("LAZ points round-trip through the Step 1 cache" * doctest::skip(input == nullptr))
+{
     REQUIRE(std::filesystem::is_regular_file(input));
     auto points = load_point_cloud(input, false, 0, 10000, {});
-    REQUIRE_FALSE(points.empty());
+    REQUIRE(points.size() == 1'456'559); // after the XY range filter
 
     // Step 1 assigns a pose before caching. Leave the point index as loaded.
     for (auto& point : points)
-        point.index_pose = 0;
+        point.index_pose = 7;
 
     const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto cache = std::filesystem::temp_directory_path() / ("step1_" + std::to_string(tick) + ".cache");
@@ -34,6 +46,7 @@ TEST_CASE("LAZ points round-trip through the Step 1 cache" * doctest::skip(std::
             restored.begin(),
             [](const Point3Di& a, const Point3Di& b)
             {
-                return a.point == b.point && a.timestamp == b.timestamp && b.index_pose == 0 && b.index_point == 0;
+                return a.point == b.point && a.timestamp == b.timestamp && a.intensity == b.intensity && a.lidarid == b.lidarid &&
+                    std::equal(std::begin(a.rgb), std::end(a.rgb), std::begin(b.rgb)) && a.index_pose == b.index_pose && b.index_point == 0;
             }));
 }

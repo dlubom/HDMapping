@@ -9,8 +9,8 @@ project(lidar_odometry_step_1_tests)
 # undefined) instead of the whole lidar_odometry_step_1 app, so the include
 # dirs/link libraries below are the subset that TU actually needs: laszip and
 # TBB because load_point_cloud()/decimate() (compiled into the same TU) use
-# them, core_no_gui for
-# Core/ndt.h & Core/hash_utils.h symbols, and vqf/Fusion/unordered_dense/
+# them, core_no_gui for PointCloud, Core/ndt.h and Core/hash_utils.h,
+# and vqf/Fusion/unordered_dense/
 # spdlog/UTL for the rest of lidar_odometry_utils.h's includes. Uses doctest,
 # same as shared/tests.
 add_executable(lidar_odometry_step_1_tests

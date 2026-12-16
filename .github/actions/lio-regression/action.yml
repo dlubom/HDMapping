@@ -21,7 +21,7 @@ runs:
       with:
         python-version: "3.12"
 
-    - uses: ./.github/actions/calibration-room
+    - uses: ./.github/actions/lio-regression/calibration-room
 
     - name: Run lidar_odometry_step_1
       shell: bash
