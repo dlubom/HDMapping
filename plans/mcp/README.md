@@ -2,6 +2,10 @@
 
 Uzgodniony plan dla forka [dlubom/HDMapping](https://github.com/dlubom/HDMapping). Właściciel zlecił wersjonowanie planu i realizację każdej karty w osobnym czacie. Wklejenie promptu uruchamia wyłącznie wskazaną kartę; po jej zakończeniu agent przygotowuje prompt kolejnego czatu i zatrzymuje się.
 
+## Poprawki po przeglądzie PR #1
+
+Dla kart R01–R13 obowiązują [plan i zasady serii R](review-plan.md), [bieżący status](review-status.md) i [szablon przekazania](prompts/review-next-task-template.md). Zacznij od [promptu R01](prompts/R01.md). Cała seria korzysta z jednej gałęzi `mcp/development`. Poniższe instrukcje dotyczą pierwotnej serii P00–P17.
+
 ## Dokumenty
 
 - [Plan P00–P17](implementation-plan.md): zakres, zależności, interfejsy i kryteria odbioru.
