@@ -1,0 +1,228 @@
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_TYPE: Release
+  EXTENDED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  VALGRIND_OPTS: --tool=memcheck --track-origins=yes --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99
+
+jobs:
+  build:
+    name: ${{ matrix.os }}${{ matrix.mode == 'sanitizers' && ' (sanitizers)' || '' }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Third-party libraries bundled from 3rdparty/
+          - os: ubuntu-24.04
+            mode: release
+            configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
+            build_args: --parallel 2
+
+          - os: ubuntu-24.04
+            mode: sanitizers
+
+          # The CPack target checks the install rules; the released zip comes from deploy_mandeye.bat in package.yml.
+          - os: windows-latest
+            configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
+            build_args: --parallel 2 --target package
+            package: true
+
+          # Same oneTBB as the Homebrew dependencies in the DMG
+          - os: macos-latest
+            configure_args: -DBUILD_WITH_BUNDLED_ONETBB=OFF -DFREEGLUT_COCOA=ON -DHD_CPU_OPTIMIZATION=AUTO
+            build_args: --parallel $(sysctl -n hw.ncpu)
+            package: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --allow-releaseinfo-change
+          sudo apt-get install -y --no-install-recommends libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libtbb-dev libegl1-mesa-dev libglu1-mesa-dev libopencv-dev libproj-dev libbz2-dev
+          echo "PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake opencv tbb
+
+      - name: Set up build tools
+        uses: ./.github/actions/setup-build-tools
+
+      - name: Include debug information for Memcheck
+        if: matrix.mode == 'release'
+        run: echo "CXXFLAGS=-g1" >> "$GITHUB_ENV"
+
+      # CMAKE_BUILD_TYPE for the single-config generators (Linux, macOS); --config and -C for Visual Studio (Windows)
+      - name: Configure
+        if: matrix.mode != 'sanitizers'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_TESTING=ON ${{ matrix.configure_args }}
+
+      - name: Build
+        if: matrix.mode != 'sanitizers'
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} ${{ matrix.build_args }}
+
+      - name: Test
+        if: matrix.mode != 'sanitizers'
+        working-directory: build
+        run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+      - name: LIO trajectory regression
+        if: matrix.mode != 'sanitizers'
+        uses: ./.github/actions/lio-regression
+        with:
+          build-dir: ${{ github.workspace }}/build
+
+      - name: Configure and build tests and Step 1 with ASan, UBSan and LSan
+        if: matrix.mode == 'sanitizers'
+        env:
+          CC: clang-18
+          CXX: clang++-18
+        run: |
+          {
+            echo "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1"
+            echo "LSAN_OPTIONS=exitcode=23"
+            echo "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1"
+            echo "ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18"
+          } >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18
+          flags="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake -B build -DBUILD_TESTING=ON -DBUILD_WITH_CLI_TOOLS=ON -DHD_CPU_OPTIMIZATION=GENERIC \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG"
+          cmake --build build --parallel 2 --target hdmapping_shared_tests hdmapping_core_tests \
+            calib_core_tests lidar_odometry_step_1_tests hdmapping_rosbags_tests lidar_odometry_step_1
+          nm build/bin/lidar_odometry_step_1 > "$RUNNER_TEMP/symbols"
+          for symbol in __asan_init __ubsan_handle_type_mismatch __lsan_do_leak_check; do
+            grep -m1 "$symbol" "$RUNNER_TEMP/symbols"
+          done
+
+      - name: Prepare the sanitizer recording
+        if: matrix.mode == 'sanitizers'
+        uses: ./.github/actions/lio-regression/calibration-room
+
+      - name: Enable Memcheck on the existing Release tests
+        if: matrix.mode == 'release'
+        run: |
+          sudo apt-get install -y --no-install-recommends valgrind
+          cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
+
+      - name: Run CTest with memory checks on both LAZ readers
+        if: runner.os == 'Linux'
+        id: memory
+        env:
+          HDMAPPING_TEST_LAZ: ${{ runner.temp }}/lio-run/calibration-room/trial-1/hdmapping-raw/lidar0000.laz
+        run: |
+          test -s "$HDMAPPING_TEST_LAZ"
+          ctest --test-dir build -j2 --no-tests=error --verbose
+
+      - name: Step 1 on two chunks under sanitizers or nightly Memcheck
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.memory.outcome != 'skipped' && (matrix.mode == 'sanitizers' || env.EXTENDED == 'true') }}
+        id: short
+        timeout-minutes: 30
+        run: |
+          raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
+          mkdir "$RUNNER_TEMP/short"
+          cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$RUNNER_TEMP/short/"
+          ${{ matrix.mode == 'release' && 'valgrind' || '' }} build/bin/lidar_odometry_step_1 "$RUNNER_TEMP/short"
+          test -s "$RUNNER_TEMP/short/lio_result_0/session.mjs"
+
+      - name: Build sanitized session and conversion tools
+        if: ${{ !cancelled() && env.EXTENDED == 'true' && matrix.mode == 'sanitizers' && steps.short.outcome == 'success' }}
+        id: tools
+        run: |
+          cmake --build build --parallel 2 --target multi_view_tls_registration_step_2 \
+            step3_session_test session_to_mcap session_intensity_panoramas \
+            laz_to_mcap mcap_to_laz laz_to_bag bag_to_laz laz_to_pcd pcd_to_laz
+          echo "$GITHUB_WORKSPACE/build/bin" >> "$GITHUB_PATH"
+          echo "SESSION=$RUNNER_TEMP/short/lio_result_0/session.mjs" >> "$GITHUB_ENV"
+
+      - name: Step 2 global LAZ, trajectory and intensity panoramas
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          multi_view_tls_registration_step_2 "$SESSION" --export "$RUNNER_TEMP/export"
+          test -s export/all_step_2.laz
+          test "$(wc -l < export/trajectories.csv)" -gt 1
+          session_intensity_panoramas "$SESSION" "$RUNNER_TEMP/panoramas" --every 2
+          test "$(wc -l < panoramas/frames.csv)" -gt 1
+
+      - name: Step 3 must undo a 10 m translation of the same recording
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir sessions
+          cp -R short/lio_result_0 sessions/first
+          cp -R short/lio_result_0 sessions/second
+          # Each scan in the MRP file has a name and a 4x4 pose matrix after the file count.
+          awk 'BEGIN {OFMT="%.17g"} NR % 5 == 3 {$4 += 10} 1' sessions/first/session_poses.mrp > sessions/second/session_poses.mrp
+          step3_session_test "$RUNNER_TEMP"/sessions/{first,second}/session.mjs
+          awk 'NF != 8 || tolower($0) ~ /nan|inf/ {exit 1}' tum/{first,second}_trajectory_tum.txt
+          python3 "$GITHUB_WORKSPACE/scripts/lio_ate.py" tum/{first,second}_trajectory_tum.txt
+
+      - name: Verify IMU samples in session MCAP, raw MCAP and ROS 1 bag
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          session_to_mcap "$SESSION" session.mcap --raw-dir short
+          mcap_to_laz session.mcap from_session
+          for format in mcap bag; do
+            "laz_to_$format" short "raw.$format"
+            "${format}_to_laz" "raw.$format" "from_$format"
+          done
+          for dir in from_session from_mcap from_bag; do
+            test -s "$dir/lidar0000.laz"
+            test "$(awk 'FNR > 1 {n++} END {print n}' "$dir"/imu*.csv)" -eq 4003
+          done
+
+      - name: Verify point count after a PCD round trip
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          laz_to_pcd short/lidar0000.laz scan.pcd
+          pcd_to_laz scan.pcd restored.laz
+          laz_to_pcd restored.laz restored.pcd
+          count=$(grep -am1 '^POINTS [1-9]' scan.pcd)
+          grep -am1 -xF "$count" restored.pcd
+
+      # package.yml makes the Windows zip and the macOS DMG from these files instead of building again.
+      # tar keeps the executable bits and symlinks that upload-artifact drops.
+      # On Windows the binaries are in build/bin/<config>, where deploy_mandeye.bat looks, and proj.db goes into the zip.
+      # On macOS the shared libraries built from 3rdparty/ (e.g. LASzip) stay where the binaries' rpaths point, inside
+      # the build tree; package.yml checks out to the same path, so the bundle script finds them there.
+      - name: Archive build output for packaging
+        if: matrix.package && github.event_name != 'schedule'
+        shell: bash
+        run: |
+          files=(build/bin)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            files+=(build/3rd_binary/PROJ/install_proj/share/proj/proj.db)
+          fi
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            while IFS= read -r dylib; do
+              files+=("$dylib")
+            done < <(find build -name '*.dylib' -not -path 'build/bin/*')
+          fi
+          printf '%s\n' "${files[@]}"
+          tar -cf build-output.tar "${files[@]}"
+
+      - name: Upload build output for packaging
+        if: matrix.package && github.event_name != 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output-${{ runner.os }}
+          path: build-output.tar
+          retention-days: 1
+          if-no-files-found: error
