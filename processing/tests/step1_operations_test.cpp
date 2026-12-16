@@ -3,10 +3,12 @@
 #include "recording_capture.h"
 #include "step1_parameters.h"
 
+#include <HDMapping/SessionPaths.h>
 #include <doctest.h>
 
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <set>
 
 namespace proc = HDMapping::Processing;
@@ -248,4 +250,91 @@ TEST_CASE("Prepared state reloads copied caches, an edited pose and reference da
     REQUIRE(rejected.has_value());
     CHECK(rejected->code == "invalid_snapshot");
     CHECK(restored.front().intermediate_trajectory.front().translation().z() == 19.25);
+}
+
+TEST_CASE("Step 1 exports publish only to unused destinations")
+{
+    Scratch scratch;
+    const auto recording = scratch.path / "recording";
+    REQUIRE(fs::create_directory(recording));
+    LidarOdometryParams params{};
+    std::vector<WorkerData> workers(1);
+    auto& worker = workers.front();
+    worker.intermediate_trajectory = { Eigen::Affine3d::Identity() };
+    worker.intermediate_trajectory_motion_model = worker.intermediate_trajectory;
+    worker.intermediate_trajectory_timestamps.emplace_back(6, 7);
+    worker.imu_om_fi_ka = { Eigen::Vector3d::Zero() };
+    worker.raw_imu_data = { { 6, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero() } };
+    worker.stationary = true;
+    worker.original_points_cache_file_name = recording / "original";
+    worker.intermediate_points_cache_file_name = recording / "indices";
+    Point3Di point{};
+    point.point = { 3, 4, 5 };
+    point.timestamp = 6;
+    point.index_pose = 0;
+    REQUIRE(save_vector_data(worker.original_points_cache_file_name.string(), std::vector{ point }));
+    // Twelve indices also fill one Point3DiDisk record for the current snapshot reader.
+    REQUIRE(save_vector_data(worker.intermediate_points_cache_file_name.string(), std::vector<std::uint32_t>(12, 0)));
+    OdometryCapture source(target, workers, params, { { "processed", true }, { "recording_directory", sessionPathText(recording) } });
+    proc::RunContext context{ scratch.path, {}, {} };
+    const auto snapshot = checked(proc::CaptureSnapshot(source, target.revision, scratch.path / "prepared", context));
+    const auto run = [&](const std::string& job, json scope, proc::ProgressSink progress = {})
+    {
+        proc::RunContext output{ scratch.path / job, {}, std::move(progress) };
+        REQUIRE(fs::create_directory(output.output_directory));
+        return proc::ExecuteOperation({ "step1.export", target, std::move(scope), json::object() }, snapshot, output);
+    };
+    const auto bytes = [](const fs::path& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto conflict = [](const proc::RunResult& result)
+    {
+        const auto* error = std::get_if<proc::OperationError>(&result);
+        CHECK((error && error->code == "publication_conflict"));
+    };
+
+    for (const std::string mode : { "las", "laz", "trajectory", "poses" })
+    {
+        CAPTURE(mode);
+        const auto destination = scratch.path / mode;
+        const json scope{ { "mode", mode }, { "destination", sessionPathText(destination) } };
+        const auto artifact = checked(run(mode + "-new", scope));
+        const auto entry = checked(proc::ReadSnapshot(artifact.snapshot)).entry;
+        CHECK_FALSE(bytes(entry).empty());
+        CHECK(bytes(destination) == bytes(entry));
+        const std::string original("old\0file", 8);
+        std::ofstream(destination, std::ios::binary) << original;
+        const auto result = run(mode + "-occupied", scope);
+        CHECK(bytes(destination) == original);
+        conflict(result);
+    }
+
+    const auto destination = scratch.path / "shared";
+    const auto path = sessionPathText(destination);
+    // Publish a competing export after the first has checked the destination.
+    proc::RunResult other;
+    const auto result =
+        run("first",
+            { { "mode", "poses" }, { "destination", path } },
+            [&](const proc::ProgressEvent& event)
+            {
+                if (event.stage == "export")
+                    other = run("second", { { "mode", "trajectory" }, { "destination", path } });
+            });
+    const auto winner = checked(std::move(other));
+    CHECK(bytes(destination) == bytes(checked(proc::ReadSnapshot(winner.snapshot)).entry));
+    conflict(result);
+
+    const auto local = checked(run("private", { { "mode", "poses" } }));
+    CHECK_FALSE(bytes(checked(proc::ReadSnapshot(local.snapshot)).entry).empty());
+    const auto complete = scratch.path / "session";
+    const json scope{ { "mode", "complete" }, { "destination", sessionPathText(complete) } };
+    checked(run("full", scope));
+    const auto session = bytes(complete / "session.mjs");
+    CHECK_FALSE(session.empty());
+    conflict(run("again", scope));
+    CHECK(bytes(complete / "session.mjs") == session);
 }

@@ -194,8 +194,7 @@ namespace
         if (destination.empty())
             return;
         const auto root = artifact.snapshot.manifest_path.parent_path();
-        const auto type = fs::symlink_status(destination).type();
-        if (type != fs::file_type::not_found && (native || type != fs::file_type::regular))
+        if (native && fs::symlink_status(destination).type() != fs::file_type::not_found)
             throw std::invalid_argument("Step 1 output destination already exists");
 
         // Use a sibling on the destination's filesystem so readers only see the complete output.
@@ -224,7 +223,7 @@ namespace
                 proc::SyncSnapshotPath(*it, true);
         }
         check_stop(stop);
-        proc::MovePublishedPath(native ? staging : staging / leaf, destination, !native);
+        proc::MovePublishedPath(native ? staging : staging / leaf, destination, false);
         if (native)
             stage.release();
         proc::SyncSnapshotPath(destination.parent_path(), true);
@@ -361,6 +360,9 @@ namespace
         const LidarOdometryParams& params,
         proc::RunContext& context)
     {
+        if (!destination.empty() && fs::symlink_status(destination).type() != fs::file_type::not_found)
+            return failure("publication_conflict", "Step 1 output destination already exists");
+
         const auto& mode = request.scope.at("mode").get_ref<const std::string&>();
         const bool range = request.scope.contains("begin");
         const bool selected = request.scope.value("selected", false);
@@ -410,7 +412,17 @@ namespace
             });
         auto result = capture_artifact(source, context.output_directory / "export", leaf, context);
         if (const auto* artifact = std::get_if<ArtifactManifest>(&result))
-            deliver(*artifact, destination, false, context.stop);
+        {
+            try
+            {
+                deliver(*artifact, destination, false, context.stop);
+            } catch (const fs::filesystem_error& error)
+            {
+                if (error.code() == std::errc::file_exists && error.path2() == destination)
+                    return failure("publication_conflict", "Step 1 output destination already exists");
+                throw;
+            }
+        }
         return result;
     }
 } // namespace
