@@ -38,6 +38,7 @@ jobs:
       - name: Set up build tools
         uses: ./.github/actions/setup-build-tools
 
+      # MCP ON gets the pinned Go toolchain and archive checksums from cmake/go.cmake.
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_BUNDLED_FREEGLUT=0 -DBUILD_WITH_BUNDLED_EIGEN=0 -DBUILD_WITH_BUNDLED_LIBLASZIP=0 -DBUILD_WITH_BUNDLED_ONETBB=0 -DBUILD_TESTING=ON ${{ matrix.mcp == 'OFF' && '-DBUILD_WITH_MCP=OFF -DHDMAPPING_GO_EXECUTABLE=must-not-run-go' || '' }} -DHDMAPPING_MCP_QUALITY=${{ matrix.mcp }} -DCPACK_PACKAGE_FILE_NAME=hd_mapping-${{ env.VERSION }}-amd64
 

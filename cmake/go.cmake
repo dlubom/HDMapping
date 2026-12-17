@@ -1,7 +1,7 @@
 include_guard(GLOBAL)
 
 # Official archives: https://go.dev/dl/?mode=json. No toolchain lookup with MCP OFF.
-set(HDMAPPING_GO_VERSION "1.27.4")
+set(HDMAPPING_GO_VERSION "1.27.5")
 set(HDMAPPING_GO_EXECUTABLE "" CACHE FILEPATH "Optional Go executable (must match the pinned version)")
 option(HDMAPPING_GO_FORCE_DOWNLOAD "Use the pinned Go archive even when system Go matches" OFF)
 
@@ -57,12 +57,12 @@ if(NOT HDMAPPING_GO_FORCE_DOWNLOAD)
 endif()
 
 if(NOT HDMAPPING_GO)
-    set(_go_hash_darwin_amd64 2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43)
-    set(_go_hash_darwin_arm64 91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4)
-    set(_go_hash_linux_amd64 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840)
-    set(_go_hash_linux_arm64 3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92)
-    set(_go_hash_windows_amd64 178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e)
-    set(_go_hash_windows_arm64 9e7a72565792b8ab370b37ac9ac109799237abacb39ff2f541c438b963c0cc64)
+    set(_go_hash_darwin_amd64 830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597)
+    set(_go_hash_darwin_arm64 fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0)
+    set(_go_hash_linux_amd64 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91)
+    set(_go_hash_linux_arm64 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb)
+    set(_go_hash_windows_amd64 d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847)
+    set(_go_hash_windows_arm64 b7e41817ec8dac63a69df507c489b0ea4d958e7fd14fd16e2cf3656b14abf2ef)
     set(_go_root "${CMAKE_BINARY_DIR}/_deps/go-${HDMAPPING_GO_VERSION}-${_go_os}-${_go_arch}")
     set(_go_archive "${_go_root}/go${HDMAPPING_GO_VERSION}.${_go_os}-${_go_arch}.${_go_archive_suffix}")
     set(HDMAPPING_GO "${_go_root}/go/bin/go${_go_suffix}")

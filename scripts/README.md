@@ -79,7 +79,10 @@ cmake --build build --parallel
 and govulncheck. Ordinary tests replay the fuzz seed corpus; `mcp-check` also
 requires discovery of `FuzzDecodeJournal` and runs it with `-fuzztime=10s`
 and two workers on each native CI platform.
-CMake supplies the pinned Go toolchain; quality tools are built from the separate
+CMake uses Go 1.27.5 for MCP builds and checks. If the host version differs,
+it downloads the official archive and verifies the SHA-256 pinned in
+[`cmake/go.cmake`](../cmake/go.cmake). MCP OFF does not require Go.
+Quality tools are built from the separate
 `apps/hdmapping_mcp/tools` module and are never installed with the product.
 
 ```sh

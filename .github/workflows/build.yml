@@ -71,6 +71,7 @@ jobs:
           clang-tidy-18 --version
 
       # CMAKE_BUILD_TYPE for the single-config generators (Linux, macOS); --config and -C for Visual Studio (Windows)
+      # MCP ON gets the pinned Go toolchain and archive checksums from cmake/go.cmake.
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_TESTING=ON ${{ matrix.configure_args }} ${{ matrix.mcp == 'OFF' && '-DBUILD_WITH_MCP=OFF -DHDMAPPING_GO_EXECUTABLE=must-not-run-go' || '' }} -DHDMAPPING_MCP_QUALITY=${{ matrix.mcp }} ${{ runner.os == 'Linux' && matrix.mcp == 'ON' && '-DHDMAPPING_MCP_RACE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHDMAPPING_PROCESSING_TIDY=ON' || '' }}
 
