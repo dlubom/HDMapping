@@ -2081,7 +2081,6 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
         {
             try
             {
-                [[maybe_unused]] ProcessingActivity activity;
                 if (!folder.empty())
                     step1(folder, loPause);
                 if (!folder.empty() && !step_1_done)
@@ -3275,6 +3274,7 @@ int main(int argc, char* argv[])
 
             params.publish_trajectory = publish_trajectory_preview;
             params.publish_processing_head = publish_processing_head;
+            [[maybe_unused]] ProcessingActivity activity;
             initGL(&argc, argv, winTitle, display, mouse);
             trajectory_renderer.init();
             if (force_gui && argc > 1)

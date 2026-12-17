@@ -7,7 +7,7 @@ ProcessingActivity::ProcessingActivity()
     @autoreleasepool
     {
         id token = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
-                                                                  reason:@"Processing LiDAR data"];
+                                                                  reason:@"Keep LiDAR processing responsive while the window is hidden"];
         token_ = (__bridge_retained void*)token;
     }
 }

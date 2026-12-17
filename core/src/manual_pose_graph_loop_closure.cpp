@@ -11,7 +11,6 @@
 #include <Core/manual_pose_graph_loop_closure.h>
 #include <Core/pair_wise_iterative_closest_point.h>
 #include <Core/pfd_wrapper.hpp>
-#include <Core/processing_activity.h>
 #include <Core/transformations.h>
 #include <Core/utils.hpp>
 
@@ -193,7 +192,6 @@ void ManualPoseGraphLoopClosure::icp_all_edges_gui()
 void ManualPoseGraphLoopClosure::compute_pose_graph_slam(
     PointClouds& point_clouds_container, GNSS& gnss, GroundControlPoints& gcps, ControlPoints& cps)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     if (keep_initial_trajectory_curvature)
         set_initial_poses_as_motion_model(point_clouds_container);
     else
@@ -355,14 +353,9 @@ void ManualPoseGraphLoopClosure::Gui(
 
             if (!gizmo)
             {
-                const auto refine_edge = [&](float radius, int iterations)
-                {
-                    [[maybe_unused]] ProcessingActivity activity;
-                    run_icp(
-                        point_clouds_container, index_active_edge, radius, iterations, num_edge_extended_before, num_edge_extended_after);
-                };
                 if (ImGui::Button("ICP"))
-                    refine_edge(search_radious, 10);
+                    run_icp(
+                        point_clouds_container, index_active_edge, search_radious, 10, num_edge_extended_before, num_edge_extended_after);
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(ImGuiNumberWidth);
                 ImGui::InputDouble("Search_radius [m]", &search_radious);
@@ -370,19 +363,19 @@ void ManualPoseGraphLoopClosure::Gui(
                     search_radious = 0.01;
 
                 if (ImGui::Button("ICP (2.0)"))
-                    refine_edge(2.0, 30);
+                    run_icp(point_clouds_container, index_active_edge, 2.0, 30, num_edge_extended_before, num_edge_extended_after);
                 ImGui::SameLine();
                 if (ImGui::Button("ICP (1.0)"))
-                    refine_edge(1.0, 30);
+                    run_icp(point_clouds_container, index_active_edge, 1.0, 30, num_edge_extended_before, num_edge_extended_after);
                 ImGui::SameLine();
                 if (ImGui::Button("ICP (0.5)"))
-                    refine_edge(0.5, 30);
+                    run_icp(point_clouds_container, index_active_edge, 0.5, 30, num_edge_extended_before, num_edge_extended_after);
                 ImGui::SameLine();
                 if (ImGui::Button("ICP (0.25)"))
-                    refine_edge(0.25, 30);
+                    run_icp(point_clouds_container, index_active_edge, 0.25, 30, num_edge_extended_before, num_edge_extended_after);
                 ImGui::SameLine();
                 if (ImGui::Button("ICP (0.1)"))
-                    refine_edge(0.1, 30);
+                    run_icp(point_clouds_container, index_active_edge, 0.1, 30, num_edge_extended_before, num_edge_extended_after);
                 const char* const icp_uncertainty_methods[] = { "point-to-point", "point-to-plane", "ICP Monte Carlo" };
                 int method = static_cast<int>(icp_uncertainty.method);
                 ImGui::PushItemWidth(ImGuiNumberWidth * 2);
@@ -430,7 +423,6 @@ void ManualPoseGraphLoopClosure::Gui(
                     search_radious);
                 if (ImGui::Button(icp_uncertainty_label))
                 {
-                    [[maybe_unused]] ProcessingActivity activity;
                     icp_uncertainty.computed_method = icp_uncertainty.method;
                     icp_uncertainty.edge = index_active_edge;
                     icp_uncertainty.relative_pose = edges[index_active_edge].relative_pose_tb;

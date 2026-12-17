@@ -319,7 +319,6 @@ void ndt_gui()
             double rms_final = 0.0;
             double mui = 0.0;
 
-            [[maybe_unused]] ProcessingActivity activity;
             ndt.optimize(sessions, false, compute_mean_and_cov_for_bucket);
         }
         ImGui::End();
@@ -514,7 +513,6 @@ void instrument_offset_gui()
     ImGui::BeginDisabled(n < 2 || reference_index == instrument_index);
     if (ImGui::Button("Compute"))
     {
-        [[maybe_unused]] ProcessingActivity activity;
         result = instrument_offset::estimate(
             instrument_offset::session_trajectory(sessions[reference_index]),
             instrument_offset::session_trajectory(sessions[instrument_index]),
@@ -856,7 +854,6 @@ bool ground_truth_icp_source_target(std::vector<Eigen::Vector3d>& source_out, st
 // active edge's two scans, via ground_truth_icp_source_target() when applicable.
 void icp_active_edge(float search_radius, int number_of_iterations = 30)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     std::cout << "Iterative Closest Point" << std::endl;
     if (sessions[edges[index_active_edge].index_session_from].is_ground_truth &&
         sessions[edges[index_active_edge].index_session_to].is_ground_truth)
@@ -918,7 +915,6 @@ void loop_closure_gui()
 
         if (ImGui::Button("Optimize GRAPH"))
         {
-            [[maybe_unused]] ProcessingActivity activity;
             for (int i = 0; i < 100; i++)
             {
                 std::cout << "Iteration [" << i + 1 << "] of: " << 100 << std::endl;
@@ -1166,7 +1162,6 @@ void loop_closure_gui()
                 {
                     if (ImGui::Button("ICP"))
                     {
-                        [[maybe_unused]] ProcessingActivity activity;
                         std::cout << "Iterative Closest Point" << std::endl;
                         if (sessions[edges[index_active_edge].index_session_from].is_ground_truth &&
                             sessions[edges[index_active_edge].index_session_to].is_ground_truth)
@@ -1440,7 +1435,6 @@ void save_trajectories_to_laz(
 // "Save all marked trajectories" above.
 void export_intersection_all_sessions(bool xz_intersection, bool yz_intersection, bool xy_intersection, const std::string& suffix)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
     {
         const auto& session_path = project_settings.session_file_names[i];
@@ -1730,7 +1724,6 @@ bool save_results(std::vector<Session>& sessions)
 // ("t[s] x y z qx qy qz qw"), sorted by time, with repeated timestamps dropped.
 bool save_session_trajectory_as_tum(const Session& session, const std::string& file_name)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     std::vector<std::pair<double, Eigen::Affine3d>> poses;
     for (const auto& pc : session.point_clouds_container.point_clouds)
     {
@@ -2008,7 +2001,6 @@ void loadDroppedFiles()
 
 void appendSession(const std::string& ps)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     {
         Session session;
         session.load(fs::path(ps).string(), is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset);
@@ -2172,7 +2164,6 @@ void removeSessions(const std::vector<bool>& marked)
 
 void generate_loop_closures(const std::vector<Session>& sessions, std::vector<Edge>& edges)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     edges.clear();
     // Implementation for generating loop closures
 
@@ -2238,7 +2229,6 @@ void generate_loop_closures(const std::vector<Session>& sessions, std::vector<Ed
 
 void icp_all_edges(std::vector<Session>& sessions, std::vector<Edge>& edges, float sr)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     std::cout << "icp_all_edges" << std::endl;
 
     int number_of_iterations = 10;
@@ -2737,7 +2727,6 @@ void settings_gui()
 
                     if (ImGui::Button(bn.c_str()))
                     {
-                        [[maybe_unused]] ProcessingActivity activity;
                         for (int i = 0; i < nr_iter; i++)
                         {
                             std::cout << "Iteration [" << i + 1 << "] of: " << nr_iter << std::endl;
@@ -3584,12 +3573,7 @@ void display()
                     "Save all point clouds as single LAZ", mandeye::fd::LAS_LAZ_filter, ".laz", "all_sessions.laz");
                 if (!output_file_name.empty())
                 {
-                    bool saved;
-                    {
-                        [[maybe_unused]] ProcessingActivity activity;
-                        saved = save_all_sessions_to_las(sessions, output_file_name);
-                    }
-                    if (saved)
+                    if (save_all_sessions_to_las(sessions, output_file_name))
                         std::cout << "Saved: " << output_file_name << std::endl;
                     else
                         pfd::message("Export failed", "Could not write '" + output_file_name + "'", pfd::choice::ok, pfd::icon::error);
@@ -3606,7 +3590,6 @@ void display()
             {
                 if (ImGui::MenuItem("Save all as las/laz files"))
                 {
-                    [[maybe_unused]] ProcessingActivity activity;
                     for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
                     {
                         const auto& session_path = project_settings.session_file_names[i];
@@ -4533,6 +4516,7 @@ int main(int argc, char* argv[])
             return 0;
         }
 
+        [[maybe_unused]] ProcessingActivity activity;
         initGL(&argc, argv, winTitle, display, mouse);
 
         // --mjp / --mjs take the following non-flag arguments; bare arguments are classified by extension.

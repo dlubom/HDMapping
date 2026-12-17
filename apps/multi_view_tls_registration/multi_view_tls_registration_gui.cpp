@@ -95,7 +95,6 @@
 
 #include <atomic>
 #include <mutex>
-#include <optional>
 #include <thread>
 
 #include "../lidar_odometry_step_1/lidar_odometry_utils.h"
@@ -1279,7 +1278,6 @@ void ndt_gui()
         double mui = 0.0;
         // ndt.optimize(point_clouds_container.point_clouds, rms_initial, rms_final, mui);
         // spdlog::info("mui: " << mui << " rms_initial: " << rms_initial << " rms_final: " << rms_final << std::endl;
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.ndt.optimize(session.point_clouds_container.point_clouds, false, tls_registration.compute_mean_and_cov_for_bucket);
     }
 
@@ -1289,7 +1287,6 @@ void ndt_gui()
         double rms_final = 0.0;
         double mui = 0.0;
 
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.ndt.optimize(session.point_clouds_container.point_clouds, true, tls_registration.compute_mean_and_cov_for_bucket);
     }
     if (ImGui::IsItemHovered())
@@ -1309,14 +1306,12 @@ void ndt_gui()
     ImGui::SameLine();
     if (ImGui::Button("left Jacobian"))
     {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.ndt.optimize_lie_algebra_left_jacobian(
             session.point_clouds_container.point_clouds, tls_registration.compute_mean_and_cov_for_bucket);
     }
     ImGui::SameLine();
     if (ImGui::Button("right Jacobian"))
     {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.ndt.optimize_lie_algebra_right_jacobian(
             session.point_clouds_container.point_clouds, tls_registration.compute_mean_and_cov_for_bucket);
     }
@@ -1422,34 +1417,24 @@ void icp_gui()
     tls_registration.icp.is_rodrigues = (ICP3dSelection == 2);
 
     if (ImGui::Button("Optimization point to point source to target"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.icp.optimization_point_to_point_source_to_target(session.point_clouds_container);
-    }
 
     ImGui::Separator();
 
     ImGui::Text("Optimization source to target Lie-algebra:");
     ImGui::SameLine();
     if (ImGui::Button("left Jacobian"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.icp.optimize_source_to_target_lie_algebra_left_jacobian(session.point_clouds_container);
-    }
 
     ImGui::SameLine();
     if (ImGui::Button("right Jacobian"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.icp.optimize_source_to_target_lie_algebra_right_jacobian(session.point_clouds_container);
-    }
 
     ImGui::Separator();
 
     if (ImGui::Button("Compute RMS (optimization_point_to_point_source_to_target)"))
     {
         double rms = 0.0;
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.icp.optimization_point_to_point_source_to_target_compute_rms(session.point_clouds_container, rms);
         spdlog::info("RMS (optimization_point_to_point_source_to_target): {}", rms);
     }
@@ -1509,46 +1494,28 @@ void rpf_gui()
     ImGui::Separator();
     ImGui::Text("Optimize point to projection onto plane source to target:");
     if (ImGui::Button("Basic Jacobian"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_point_to_projection_onto_plane_source_to_target(
             session.point_clouds_container);
-    }
     ImGui::SameLine();
     if (ImGui::Button("Lie-algebra left Jacobian"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_point_to_projection_onto_plane_source_to_target_lie_algebra_left_jacobian(
             session.point_clouds_container);
-    }
     ImGui::SameLine();
     if (ImGui::Button("Lie-algebra right Jacobian"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_point_to_projection_onto_plane_source_to_target_lie_algebra_right_jacobian(
             session.point_clouds_container);
-    }
 
     ImGui::Separator();
 
     ImGui::Text("Optimize source to target:");
     if (ImGui::Button("point to plane (using dot product)"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_point_to_plane_source_to_target(session.point_clouds_container);
-    }
     ImGui::SameLine();
     if (ImGui::Button("distance point to plane"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_distance_point_to_plane_source_to_target(session.point_clouds_container);
-    }
     ImGui::SameLine();
     if (ImGui::Button("plane to plane"))
-    {
-        [[maybe_unused]] ProcessingActivity activity;
         tls_registration.registration_plane_feature.optimize_plane_to_plane_source_to_target(session.point_clouds_container);
-    }
 }
 
 void pca_gui()
@@ -1779,7 +1746,6 @@ void pose_graph_slam_gui()
             // double rms_initial = 0.0;
             // double rms_final = 0.0;
             // double mui = 0.0;
-            [[maybe_unused]] ProcessingActivity activity;
             tls_registration.pose_graph_slam.optimize(session.point_clouds_container);
             // pose_graph_slam.optimize(point_clouds_container, rms_initial, rms_final, mui);
             // spdlog::info("mean uncertainty impact: " << mui << " rms_initial: " << rms_initial << " rms_final: " << rms_final <<
@@ -2049,7 +2015,6 @@ namespace
         bow_state.detect_thread = std::thread(
             [camera_dirs, camera_names, params]()
             {
-                [[maybe_unused]] ProcessingActivity activity;
                 auto frames = bow_loop_closure::loadCameraFrames(camera_dirs);
                 std::vector<bow_loop_closure::Candidate> candidates;
                 std::string status;
@@ -3138,7 +3103,6 @@ static void readGnssTumFromSessionFile(const std::string& path, GNSS& gnss, TUM&
 
 void loadSession(const std::string& session_file_name)
 {
-    [[maybe_unused]] ProcessingActivity activity;
     spdlog::info("Session file: '{}'", session_file_name);
 
     if (session.load(
@@ -3462,7 +3426,6 @@ void openLaz(bool fillInSession)
     for (size_t i = 0; i < input_file_names.size(); i++)
         spdlog::info("{}", input_file_names[i]);
 
-    [[maybe_unused]] ProcessingActivity activity;
     if (!session.point_clouds_container.load_whu_tls(
             input_file_names,
             tls_registration.is_decimate,
@@ -3496,12 +3459,7 @@ void loadE57Files(const std::vector<std::string>& input_file_names, bool fillInS
     {
         std::vector<mandeye::e57io::E57Scan> scans;
         std::string err;
-        bool read_ok;
-        {
-            [[maybe_unused]] ProcessingActivity activity;
-            read_ok = mandeye::e57io::load_e57(fn, scans, err);
-        }
-        if (!read_ok)
+        if (!mandeye::e57io::load_e57(fn, scans, err))
         {
             spdlog::error("Failed to load e57 '{}': {}", fn, err);
             [[maybe_unused]] pfd::message message(
@@ -3715,7 +3673,6 @@ void updateE57Poses()
         const fs::path tmp = srcp.parent_path() / (srcp.stem().string() + ".e57.tmp");
 
         std::string err;
-        [[maybe_unused]] ProcessingActivity activity;
         if (!mandeye::e57io::rewrite_e57_poses(src, tmp.string(), poses, err))
         {
             failed++;
@@ -3803,12 +3760,7 @@ void saveSessionAsE57()
     }
 
     std::string err;
-    bool saved;
-    {
-        [[maybe_unused]] ProcessingActivity activity;
-        saved = mandeye::e57io::save_e57(out, scans, err);
-    }
-    if (saved)
+    if (mandeye::e57io::save_e57(out, scans, err))
     {
         spdlog::info("Saved session as e57: '{}' ({} scans)", out, scans.size());
         [[maybe_unused]] pfd::message m(
@@ -6155,10 +6107,7 @@ void display()
                         spdlog::info("laz file to save: '{}'", output_file_name);
 
                         if (output_file_name.size() > 0)
-                        {
-                            [[maybe_unused]] ProcessingActivity activity;
                             save_all_to_las(session, output_file_name, true, skip_ts_0);
-                        }
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("As one local scan transformed via inverse pose of first scan");
@@ -6169,10 +6118,7 @@ void display()
                         spdlog::info("laz file to save: '{}'", output_file_name);
 
                         if (output_file_name.size() > 0)
-                        {
-                            [[maybe_unused]] ProcessingActivity activity;
                             save_all_to_las(session, output_file_name, false, skip_ts_0);
-                        }
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip(
@@ -6183,7 +6129,6 @@ void display()
                     {
                         std::string output_folder_name_separately = "";
                         output_folder_name_separately = mandeye::fd::SelectFolder("Choose folder");
-                        [[maybe_unused]] ProcessingActivity activity;
                         save_separately_to_las(session, output_folder_name_separately, ".laz");
                     }
 
@@ -6191,7 +6136,6 @@ void display()
                     {
                         std::string output_folder_name_separately = "";
                         output_folder_name_separately = mandeye::fd::SelectFolder("Choose folder");
-                        [[maybe_unused]] ProcessingActivity activity;
                         save_separately_to_las(session, output_folder_name_separately, ".las");
                     }
 
@@ -6213,15 +6157,12 @@ void display()
                         const auto output_file_name = mandeye::fd::SaveFileDialog(out_fn.c_str(), mandeye::fd::LAS_LAZ_filter, ".laz");
                         spdlog::info("laz file to save: '{}'", output_file_name);
                         if (output_file_name.size() > 0)
-                        {
-                            [[maybe_unused]] ProcessingActivity activity;
                             save_trajectories_to_laz(
                                 session,
                                 output_file_name,
                                 tls_registration.curve_consecutive_distance_meters,
                                 tls_registration.not_curve_consecutive_distance_meters,
                                 tls_registration.is_trajectory_export_downsampling);
-                        }
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("As one global scan");
@@ -6847,7 +6788,6 @@ void display()
 
                     if (output_file_name.size() > 0)
                     {
-                        [[maybe_unused]] ProcessingActivity activity;
                         save_intersection(
                             session,
                             output_file_name,
@@ -6872,7 +6812,6 @@ void display()
 
                     if (output_file_name.size() > 0)
                     {
-                        [[maybe_unused]] ProcessingActivity activity;
                         save_intersection(
                             session,
                             output_file_name,
@@ -6897,7 +6836,6 @@ void display()
 
                     if (output_file_name.size() > 0)
                     {
-                        [[maybe_unused]] ProcessingActivity activity;
                         save_intersection(
                             session,
                             output_file_name,
@@ -7911,6 +7849,7 @@ int main(int argc, char* argv[])
         // search for available geoid models in the system and populate the menu
         geoids = GNSS::get_available_geoids();
 
+        [[maybe_unused]] ProcessingActivity activity;
         initGL(&argc, argv, winTitle, display, mouse);
 
         if (argc > 1)
@@ -7926,9 +7865,6 @@ int main(int argc, char* argv[])
                 }
             }
         }
-
-        // ICP all edges processes one step per frame. Keep the activity across event handling between steps.
-        std::optional<ProcessingActivity> icp_activity;
 
         // Was glutMainLoop() -- which repeatedly invoked the registered
         // display/mouse/motion/wheel/keyboard callbacks. Those are called
@@ -7981,14 +7917,6 @@ int main(int argc, char* argv[])
 
             BeginDrawing();
             display();
-            if (is_loop_closure_gui && session.pose_graph_loop_closure.icp_all_edges_run.running &&
-                !session.point_clouds_container.point_clouds.empty())
-            {
-                if (!icp_activity)
-                    icp_activity.emplace();
-            }
-            else
-                icp_activity.reset();
             EndDrawing();
         }
 

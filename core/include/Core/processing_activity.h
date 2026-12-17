@@ -1,6 +1,6 @@
 #pragma once
 
-//! Keep a user-initiated GUI operation active on macOS while allowing idle system sleep.
+//! Prevent App Nap for the GUI lifetime on macOS while allowing idle system sleep.
 class ProcessingActivity
 {
 public:
