@@ -24,6 +24,7 @@
 #include <Core/export_laz.h>
 #include <Core/hash_utils.h>
 #include <Core/pfd_wrapper.hpp>
+#include <Core/processing_activity.h>
 #include <Core/raylib_render.hpp>
 #include <Core/raylib_utils.hpp>
 #include <Core/registration_plane_feature.h>
@@ -2080,6 +2081,7 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
         {
             try
             {
+                [[maybe_unused]] ProcessingActivity activity;
                 if (!folder.empty())
                     step1(folder, loPause);
                 if (!folder.empty() && !step_1_done)
