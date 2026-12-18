@@ -124,7 +124,7 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "
                                                          { "", SHORTCUT_CTRL "+Z", "" },
                                                          { "", "Shift+Z", "" },
                                                          { "", "1-9", "" },
-                                                         { "", SHORTCUT_CTRL "+,", "Toggle Settings" },
+                                                         { "", raylib_widgets::kSettingsShortcut, "Toggle Settings" },
                                                          { "Special keys", "Up arrow", "" },
                                                          { "", "Shift + up arrow", "" },
                                                          { "", SHORTCUT_CTRL " + up arrow", "" },
@@ -3454,8 +3454,7 @@ void display()
     if (IsFileDropped())
         loadDroppedFiles();
 
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Comma) && !io.WantTextInput &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+    if (raylib_widgets::isSettingsShortcutPressed())
         is_settings_gui = !is_settings_gui;
 
     // No synthetic key/modifier release after handling a shortcut here:
@@ -4269,7 +4268,7 @@ void display()
 
             ImGui::Separator();
 
-            ImGui::MenuItem("Settings", SHORTCUT_CTRL "+,", &is_settings_gui);
+            ImGui::MenuItem("Settings", raylib_widgets::kSettingsShortcut, &is_settings_gui);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show power user settings window with more parameters");
 
