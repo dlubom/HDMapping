@@ -1807,6 +1807,8 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
         nlohmann::json data = nlohmann::json::parse(fs);
         fs.close();
 
+        loaded_sessions = false;
+        resetLoopClosureSelection();
         _project_settings.session_file_names.clear();
 
         std::cout << "Contained sessions:\n";
@@ -1821,7 +1823,6 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
             std::cout << "\n";
         }
 
-        resetLoopClosureSelection();
         edges.clear();
         for (const auto& edge_json : data["loop_closure_edges"])
         {
@@ -1862,7 +1863,6 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
     std::string newTitle = winTitle + " - " + truncPath(file_name);
     SetWindowTitle(newTitle.c_str());
 
-    loaded_sessions = false;
     time_stamp_offset = 0.0;
 
     return true;
@@ -2019,7 +2019,15 @@ void appendSession(const std::string& ps)
 {
     {
         Session session;
-        session.load(fs::path(ps).string(), is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset);
+        if (!session.load(ps, is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset) ||
+            session.point_clouds_container.point_clouds.empty())
+        {
+            // Keep the project slot so subsequent edge indices still refer to the right sessions.
+            auto& missing = sessions.emplace_back();
+            missing.session_file_name = ps;
+            missing.visible = false;
+            return;
+        }
 
         // making sure irelevant session specific settings that could affect rendering are off
         session.point_clouds_container.xz_intersection = false;
@@ -2039,9 +2047,33 @@ void appendSession(const std::string& ps)
             pc.point_size = point_size;
 
         sessions.push_back(session);
-        if (session.is_ground_truth)
-            index_gt = sessions.size() - 1;
     }
+}
+
+static void updateLoadedSessions()
+{
+    // Removing a pending addition can restore the loaded project without discarding edited poses.
+    loaded_sessions = !sessions.empty() &&
+        std::ranges::equal(
+            sessions,
+            project_settings.session_file_names,
+            [](const Session& s, const std::string& path)
+            {
+                return s.session_file_name == path && !s.point_clouds_container.point_clouds.empty();
+            });
+
+    // Ground truth and gizmo flags move with their sessions during reordering and removal.
+    index_gt = -1;
+    index_gizmo = -1;
+    for (size_t i = 0; i < sessions.size(); i++)
+    {
+        if (sessions[i].is_ground_truth)
+            index_gt = static_cast<int>(i);
+        if (sessions[i].is_gizmo)
+            index_gizmo = static_cast<int>(i);
+    }
+    old_index_gt = index_gt;
+    old_index_gizmo = index_gizmo;
 }
 
 static void updateVisibleSessions()
@@ -2051,6 +2083,11 @@ static void updateVisibleSessions()
         if (sessions[i].visible)
             visible_sessions.emplace(static_cast<int>(i));
     number_visible_sessions = static_cast<int>(visible_sessions.size());
+
+    // A third session must not silently replace the target of an edge being picked.
+    if (is_loop_closure_gui &&
+        (!loaded_sessions || number_visible_sessions == 0 || (!manipulate_active_edge && number_visible_sessions > 2)))
+        resetLoopClosureSelection();
 
     // While editing an edge, setActiveEdge owns the order of its endpoints.
     if (!manipulate_active_edge)
@@ -2100,6 +2137,7 @@ void finishLoadingSessions()
     }
 
     // Loop closure can use the reordered sessions later in this frame.
+    updateLoadedSessions();
     updateVisibleSessions();
     if (manipulate_active_edge)
         setActiveEdge(index_active_edge);
@@ -2136,7 +2174,6 @@ void loadSessions()
     session_drag_preview_poses.clear();
     for (const auto& ps : project_settings.session_file_names)
         appendSession(ps);
-    loaded_sessions = true;
 
     finishLoadingSessions();
 }
@@ -2176,19 +2213,7 @@ void removeSessions(const std::vector<bool>& marked)
     }
 
     resetLoopClosureSelection();
-
-    // The ground truth and gizmo flags moved with their sessions; take the indices from them.
-    index_gt = -1;
-    index_gizmo = -1;
-    for (size_t i = 0; i < sessions.size(); i++)
-    {
-        if (sessions[i].is_ground_truth)
-            index_gt = static_cast<int>(i);
-        if (sessions[i].is_gizmo)
-            index_gizmo = static_cast<int>(i);
-    }
-    old_index_gt = index_gt;
-    old_index_gizmo = index_gizmo;
+    updateLoadedSessions();
 
     session_drag_preview_poses.clear();
     invalidateSessionRenderers();
@@ -2532,6 +2557,7 @@ void settings_gui()
                         {
                             std::cout << "Adding session file: '" << session_file << "'" << std::endl;
                             project_settings.session_file_names.push_back(session_file.string());
+                            loaded_sessions = false;
                         }
                     }
                     else
@@ -2594,7 +2620,7 @@ void settings_gui()
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(project_settings.session_file_names[i].c_str());
 
-                if (project_settings.session_file_names.size() == sessions.size())
+                if (loaded_sessions)
                 {
                     ImGui::BeginDisabled(is_loop_closure_gui);
                     {
@@ -2663,7 +2689,7 @@ void settings_gui()
                 }
             }
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (loaded_sessions)
             {
                 if ((old_index_gt != index_gt) || (old_index_gizmo != index_gizmo))
                 {
@@ -2698,21 +2724,19 @@ void settings_gui()
                     Eigen::Map<Eigen::Matrix4f> gizmo_map(m_gizmo);
                     gizmo_map = sessions[index_gizmo].point_clouds_container.point_clouds[0].m_pose.matrix().cast<float>();
                 }
-            }
 
-            ImGui::BeginDisabled((project_settings.session_file_names.size() < 2) || (index_gizmo == -1));
-            {
+                ImGui::BeginDisabled(sessions.size() < 2 || index_gizmo == -1);
                 ImGui::Checkbox("Gizmo all sessions", &gizmo_all_sessions);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Gizmo will move all sessions except ground truth one");
+                ImGui::EndDisabled();
             }
-            ImGui::EndDisabled();
 
             ImGui::Separator();
 
             ImGui::NewLine();
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (loaded_sessions)
             {
                 if (!is_loop_closure_gui)
                 {
@@ -4355,10 +4379,7 @@ void display()
             if (!sessions.empty())
                 update_timestamp_offset();
             else
-            {
-                loaded_sessions = false;
                 time_stamp_offset = 0.0;
-            }
 
             ImGui::CloseCurrentPopup();
         }
