@@ -1,5 +1,6 @@
 #include "lidar_odometry.h"
 #include "../console_tools/console_progress.h"
+#include "cache_writer_pool.h"
 #include "hdmapping_profiler.hpp"
 #include "laz_csv_source.h"
 #include "raw_cloud_loader.h"
@@ -14,10 +15,17 @@
 #include <malloc.h>
 #endif
 
+#include <algorithm>
 #include <functional>
 #include <numeric>
+#include <thread>
 
 namespace fs = std::filesystem;
+
+//! Threads writing the cache files in compute_step_1, at most (fewer on a machine with fewer hardware threads).
+static constexpr unsigned kCacheWriterThreads = 4;
+//! Points of the nodes waiting for a cache writer, at most [bytes]; compute_step_1 waits beyond this.
+static constexpr size_t kCacheWriterQueueBytes = size_t{ 256 } << 20;
 
 // One metadata lookup per completed cache file, never per point or per rendered frame.
 template<typename T>
@@ -669,6 +677,10 @@ bool compute_step_1(
         fs::create_directories(wdp_cache); // with a cache location that does not exist yet
     }
 
+    // a node's decimation and cache files are written on background threads while this thread cuts the next node; every
+    // return below waits for them (the destructor), so no write outlives compute_step_1
+    CacheWriterPool cache_writer(std::clamp(std::thread::hardware_concurrency(), 1u, kCacheWriterThreads), kCacheWriterQueueBytes);
+
     for (size_t i = 0; i < n_iter; i++)
     {
         if (i % 50 == 0)
@@ -796,32 +808,44 @@ bool compute_step_1(
             if (nodes[i].segment >= 0)
                 params.stationary_segments[nodes[i].segment].worker_indices.push_back(static_cast<int>(worker_data.size()) - 1);
 
-            // the points the odometry works on, stored as indices into the original points instead of a second copy
-            std::vector<uint32_t> intermediate_points;
-
-            if (params.decimation > 0.0 && points.size() > 1000)
-                intermediate_points = decimate_indices(points, params.decimation, params.decimation, params.decimation);
-            if (intermediate_points.empty()) // ensure we always have intermediate points
-            {
-                intermediate_points.resize(points.size());
-                std::iota(intermediate_points.begin(), intermediate_points.end(), 0u);
-            }
-
             std::string original_points_cache_filename = "original_points_" + std::to_string(worker_data.size()) + ".cache";
             wd.original_points_cache_file_name = wdp_cache / original_points_cache_filename;
-
-            if (!save_cache_data(params, wd.original_points_cache_file_name.string(), points))
-            {
-                std::cout << "problem with save_vector_data file '" << wd.original_points_cache_file_name.string() << "'" << std::endl;
-                std::cout << __FILE__ << " " << __LINE__ << std::endl;
-                return false;
-            }
-
             std::string intermediate_points_cache_filename = "intermediate_points_" + std::to_string(worker_data.size()) + ".cache";
             wd.intermediate_points_cache_file_name = wdp_cache / intermediate_points_cache_filename;
 
-            if (!save_cache_data(params, wd.intermediate_points_cache_file_name.string(), intermediate_points))
+            const size_t points_bytes = points.size() * sizeof(Point3Di);
+            auto write_node = [&params,
+                               points = std::move(points),
+                               original = wd.original_points_cache_file_name.string(),
+                               intermediate = wd.intermediate_points_cache_file_name.string()]() -> bool
+            {
+                // the points the odometry works on, stored as indices into the original points instead of a second copy
+                std::vector<uint32_t> intermediate_points;
+
+                if (params.decimation > 0.0 && points.size() > 1000)
+                    intermediate_points = decimate_indices(points, params.decimation, params.decimation, params.decimation);
+                if (intermediate_points.empty()) // ensure we always have intermediate points
+                {
+                    intermediate_points.resize(points.size());
+                    std::iota(intermediate_points.begin(), intermediate_points.end(), 0u);
+                }
+
+                if (!save_cache_data(params, original, points))
+                {
+                    // one string: other writer threads print too
+                    const std::string message =
+                        "problem with save_vector_data file '" + original + "'\n" + __FILE__ + " " + std::to_string(__LINE__) + "\n";
+                    std::cout << message << std::flush;
+                    return false;
+                }
+
+                return save_cache_data(params, intermediate, intermediate_points);
+            };
+            if (!cache_writer.submit(std::move(write_node), points_bytes))
+            {
+                cache_writer.finish(); // an earlier node failed to write
                 return false;
+            }
         }
 
         if (pause)
@@ -834,6 +858,9 @@ bool compute_step_1(
                 params.run_report->pause(false);
         }
     }
+
+    if (!cache_writer.finish())
+        return false;
 
     std::cout << "\rrunning iterations: " << n_iter << " (done)" << std::flush;
     std::cout << std::endl;
