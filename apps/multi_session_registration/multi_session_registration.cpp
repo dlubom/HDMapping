@@ -1786,6 +1786,15 @@ Eigen::Vector3d GLWidgetGetOGLPos(int x, int y, const ObservationPicking& observ
     return pos;
 }
 
+static void resetLoopClosureSelection()
+{
+    is_loop_closure_gui = false;
+    manipulate_active_edge = false;
+    edge_gizmo = false;
+    index_active_edge = -1;
+    edge_list_scrolled_to = -1;
+}
+
 bool loadProject(const std::string& file_name, ProjectSettings& _project_settings)
 {
     std::cout << "Opening project file: '" << file_name << "'\n";
@@ -1812,6 +1821,7 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
             std::cout << "\n";
         }
 
+        resetLoopClosureSelection();
         edges.clear();
         for (const auto& edge_json : data["loop_closure_edges"])
         {
@@ -2034,6 +2044,22 @@ void appendSession(const std::string& ps)
     }
 }
 
+static void updateVisibleSessions()
+{
+    visible_sessions.clear();
+    for (size_t i = 0; i < sessions.size(); ++i)
+        if (sessions[i].visible)
+            visible_sessions.emplace(static_cast<int>(i));
+    number_visible_sessions = static_cast<int>(visible_sessions.size());
+
+    // While editing an edge, setActiveEdge owns the order of its endpoints.
+    if (!manipulate_active_edge)
+    {
+        first_session_index = visible_sessions.empty() ? -1 : *visible_sessions.begin();
+        second_session_index = visible_sessions.empty() ? -1 : *visible_sessions.rbegin();
+    }
+}
+
 // Reorders (ground truth first), recolors and re-uploads the loaded sessions.
 void finishLoadingSessions()
 {
@@ -2072,6 +2098,11 @@ void finishLoadingSessions()
         e.index_session_from = map_reorder[e.index_session_from];
         e.index_session_to = map_reorder[e.index_session_to];
     }
+
+    // Loop closure can use the reordered sessions later in this frame.
+    updateVisibleSessions();
+    if (manipulate_active_edge)
+        setActiveEdge(index_active_edge);
 
     std::cout << "sessions reordered, ground truth should be in front" << std::endl;
     for (const auto& s : sessions)
@@ -2144,12 +2175,7 @@ void removeSessions(const std::vector<bool>& marked)
         e.is_valid = e.index_session_from >= 0 && e.index_session_to >= 0;
     }
 
-    // Edge editing holds edge and session indices; leave it rather than renumber them.
-    is_loop_closure_gui = false;
-    manipulate_active_edge = false;
-    edge_gizmo = false;
-    index_active_edge = -1;
-    edge_list_scrolled_to = -1;
+    resetLoopClosureSelection();
 
     // The ground truth and gizmo flags moved with their sessions; take the indices from them.
     index_gt = -1;
@@ -2750,22 +2776,6 @@ void settings_gui()
     }
 
     ImGui::End();
-}
-
-static void updateVisibleSessions()
-{
-    visible_sessions.clear();
-    for (size_t i = 0; i < sessions.size(); ++i)
-        if (sessions[i].visible)
-            visible_sessions.emplace(static_cast<int>(i));
-    number_visible_sessions = static_cast<int>(visible_sessions.size());
-
-    // While editing an edge, setActiveEdge owns the order of its endpoints.
-    if (!manipulate_active_edge)
-    {
-        first_session_index = visible_sessions.empty() ? -1 : *visible_sessions.begin();
-        second_session_index = visible_sessions.empty() ? -1 : *visible_sessions.rbegin();
-    }
 }
 
 void display()
@@ -3450,14 +3460,14 @@ void display()
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
         addSession();
 
-    if ((project_settings.session_file_names.size() > 0) && !loaded_sessions)
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L, false))
-            loadSessions();
+    if (!project_settings.session_file_names.empty() && !loaded_sessions &&
+        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_L))
+        loadSessions();
 
-    // Same enable rule as the "Manual Loop Closure" menu item; closing is always allowed.
-    if (is_loop_closure_gui || number_visible_sessions == 1 || number_visible_sessions == 2)
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L, false))
-            is_loop_closure_gui = !is_loop_closure_gui;
+    const bool can_toggle_loop_closure =
+        is_loop_closure_gui || (loaded_sessions && (number_visible_sessions == 1 || number_visible_sessions == 2));
+    if (can_toggle_loop_closure && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_L))
+        is_loop_closure_gui = !is_loop_closure_gui;
 
     // Same enable rule as the "Measure distance" menu item.
     if (!is_loop_closure_gui && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false))
@@ -3535,7 +3545,7 @@ void display()
 
             if (ImGui::MenuItem(
                     "Load sessions",
-                    SHORTCUT_CTRL "Shift+L",
+                    SHORTCUT_CTRL "+Shift+L",
                     nullptr,
                     (project_settings.session_file_names.size() > 0) && !loaded_sessions))
                 loadSessions();
@@ -4121,12 +4131,7 @@ void display()
                     "Fixed pose of one instrument (e.g. camera session) relative to another (e.g. lidar session)\n"
                     "on the same rig, from their trajectories once both are registered. Needs 2 sessions.");
 
-            // bool prev_is_loop_closure_gui
-            ImGui::MenuItem(
-                "Manual Loop Closure",
-                SHORTCUT_CTRL "+L",
-                &is_loop_closure_gui,
-                (number_visible_sessions == 1 || number_visible_sessions == 2));
+            ImGui::MenuItem("Manual Loop Closure", SHORTCUT_CTRL "+L", &is_loop_closure_gui, can_toggle_loop_closure);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Manually connect overlapping scan sections");
 
