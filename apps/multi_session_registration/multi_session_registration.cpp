@@ -2688,29 +2688,6 @@ void settings_gui()
 
             if (project_settings.session_file_names.size() == sessions.size())
             {
-                number_visible_sessions = 0;
-
-                bool first_session_index_found = false;
-                visible_sessions = {};
-                for (size_t index = 0; index < sessions.size(); index++)
-                {
-                    if (sessions[index].visible)
-                    {
-                        visible_sessions.emplace(static_cast<int>(index));
-                        number_visible_sessions++;
-                        if (!first_session_index_found)
-                        {
-                            first_session_index = index;
-                            second_session_index = index;
-                            first_session_index_found = true;
-                        }
-                        else
-                        {
-                            second_session_index = index;
-                        }
-                    }
-                }
-
                 if (!is_loop_closure_gui)
                 {
                     static int nr_iter = 100;
@@ -2773,6 +2750,22 @@ void settings_gui()
     }
 
     ImGui::End();
+}
+
+static void updateVisibleSessions()
+{
+    visible_sessions.clear();
+    for (size_t i = 0; i < sessions.size(); ++i)
+        if (sessions[i].visible)
+            visible_sessions.emplace(static_cast<int>(i));
+    number_visible_sessions = static_cast<int>(visible_sessions.size());
+
+    // While editing an edge, setActiveEdge owns the order of its endpoints.
+    if (!manipulate_active_edge)
+    {
+        first_session_index = visible_sessions.empty() ? -1 : *visible_sessions.begin();
+        second_session_index = visible_sessions.empty() ? -1 : *visible_sessions.rbegin();
+    }
 }
 
 void display()
@@ -2913,10 +2906,7 @@ void display()
                 int index_src = edges[index_active_edge].index_from;
                 int index_trg = edges[index_active_edge].index_to;
 
-                // The active edge's own sessions, not the first/second_session_index globals: those
-                // are re-synced every frame by settings_gui()'s visibility loop for the "pick two
-                // sessions for a new edge" UI, independent of which edge is active here, so they can
-                // (and do) drift from this edge's actual sessions and index into the wrong one.
+                // Draw the scans in the active edge's own sessions.
                 const int active_session_from = edges[index_active_edge].index_session_from;
                 const int active_session_to = edges[index_active_edge].index_session_to;
 
@@ -4448,6 +4438,9 @@ void display()
 
     if (is_settings_gui)
         settings_gui();
+
+    // Loading or removing sessions also changes visibility when Settings is closed or collapsed.
+    updateVisibleSessions();
 
     rlImGuiEnd();
 }
