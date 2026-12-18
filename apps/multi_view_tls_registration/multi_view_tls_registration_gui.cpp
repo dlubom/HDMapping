@@ -950,6 +950,7 @@ static const std::vector<ShortcutEntry> appShortcuts = {
     { "", SHORTCUT_CTRL "+Z", "" },
     { "", "Shift+Z", "Lock Z" },
     { "", "1-9", "point size" },
+    { "", SHORTCUT_CTRL "+,", "Toggle Settings" },
     { "Special keys", "Up arrow", "" },
     { "", "Shift + up arrow", "camera translate Up" },
     { "", SHORTCUT_CTRL " + up arrow", "" },
@@ -5681,6 +5682,10 @@ void display()
             point_cloud.point_size = app_state.point_size;
     }
 
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Comma) && !io.WantTextInput &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+        is_settings_gui = !is_settings_gui;
+
     // No synthetic key/Ctrl release after handling a shortcut here: rlImGui
     // only forwards modifier edges, so a faked Ctrl release is never undone
     // while Ctrl stays held, and the next key press falls through to the
@@ -6888,7 +6893,7 @@ void display()
 
             ImGui::Separator();
 
-            ImGui::MenuItem("Settings", nullptr, &is_settings_gui);
+            ImGui::MenuItem("Settings", SHORTCUT_CTRL "+,", &is_settings_gui);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show power user settings window with more parameters");
 
