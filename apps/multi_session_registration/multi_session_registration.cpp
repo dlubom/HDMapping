@@ -2313,6 +2313,29 @@ void icp_all_edges(std::vector<Session>& sessions, std::vector<Edge>& edges, flo
     }
 }
 
+// Keep both the recording folder and the filename suffix when the session column is narrow.
+static std::string sessionPathLabel(const std::string& path, float width)
+{
+    const std::string label = truncPath(path);
+    if (ImGui::CalcTextSize(label.c_str()).x <= width)
+        return label;
+
+    float remaining = width - ImGui::CalcTextSize("...").x;
+    const char* begin = label.c_str();
+    const char* prefixEnd = begin;
+    remaining -= ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), remaining * 0.5f, 0.0f, begin, nullptr, &prefixEnd).x;
+    const char* suffix = begin + label.size();
+    while (suffix > prefixEnd)
+    {
+        const char* prev = ImTextFindPreviousUtf8Codepoint(begin, suffix);
+        remaining -= ImGui::CalcTextSize(prev, suffix).x;
+        if (remaining <= 0.0f)
+            break;
+        suffix = prev;
+    }
+    return std::string(begin, prefixEnd) + "..." + suffix;
+}
+
 void settings_gui()
 {
     if (ImGui::Begin("Settings", &is_settings_gui))
@@ -2560,84 +2583,85 @@ void settings_gui()
         {
             ImGui::Separator();
 
-            ImGui::Text("Sessions:");
-
-            for (size_t i = 0; i < project_settings.session_file_names.size(); i++)
+            const bool sessionsReady = project_settings.session_file_names.size() == sessions.size();
+            if (ImGui::BeginTable("Sessions", sessionsReady ? 5 : 1, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
             {
-                ImGui::Text(truncPath(project_settings.session_file_names[i]).c_str());
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(project_settings.session_file_names[i].c_str());
-
-                if (project_settings.session_file_names.size() == sessions.size())
+                ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthStretch);
+                if (sessionsReady)
                 {
-                    ImGui::BeginDisabled(is_loop_closure_gui);
-                    {
-                        ImGui::SameLine();
-                        ImGui::Checkbox(("Visible##" + std::to_string(i)).c_str(), &sessions[i].visible);
-                    }
-                    ImGui::EndDisabled();
+                    ImGui::TableSetupColumn("Visible", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Ground truth", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Gizmo", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Color", ImGuiTableColumnFlags_WidthFixed);
+                }
+                ImGui::TableHeadersRow();
 
-                    ImGui::SameLine();
-                    if (ImGui::RadioButton(("Ground truth##" + std::to_string(i)).c_str(), &index_gt, i))
-                        if (old_index_gt == i)
-                            index_gt = -1; // unselect
+                for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
+                {
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    const auto& path = project_settings.session_file_names[i];
+                    const float width = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
+                    const auto label = sessionPathLabel(path, width);
+                    const bool details = ImGui::TreeNodeEx(
+                        "details",
+                        ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding,
+                        "%s",
+                        label.c_str());
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Select session as unmovable reference");
+                        ImGui::SetTooltip("%s", path.c_str());
+                    if (details)
+                        ImGui::TextWrapped("%s", path.c_str());
 
-                    ImGui::BeginDisabled(!sessions[i].visible);
+                    if (sessionsReady)
                     {
-                        ImGui::BeginDisabled(sessions[i].is_ground_truth || is_loop_closure_gui);
-                        {
-                            ImGui::SameLine();
-                            if (ImGui::RadioButton(("Gizmo##" + std::to_string(i)).c_str(), &index_gizmo, i))
-                                if (old_index_gizmo == i)
-                                    index_gizmo = -1; // unselect
-                        }
+                        auto& session = sessions[i];
+                        auto& clouds = session.point_clouds_container.point_clouds;
+                        if (details && !clouds.empty() && !clouds.front().local_trajectory.empty() &&
+                            !clouds.back().local_trajectory.empty())
+                            ImGui::TextWrapped(
+                                "Timestamp range: <%.0f, %.0f>",
+                                clouds.front().local_trajectory.front().timestamps.first,
+                                clouds.back().local_trajectory.back().timestamps.first);
+
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::BeginDisabled(is_loop_closure_gui);
+                        ImGui::Checkbox("##visible", &session.visible);
                         ImGui::EndDisabled();
 
-                        ImGui::SameLine();
-                        ImGui::ColorEdit3(
-                            ("Color##" + std::to_string(i)).c_str(), (float*)&sessions[i].render_color, ImGuiColorEditFlags_NoInputs);
-                        for (auto& pc : sessions[i].point_clouds_container.point_clouds)
+                        ImGui::TableSetColumnIndex(2);
+                        if (ImGui::RadioButton("##groundTruth", &index_gt, static_cast<int>(i)) && old_index_gt == i)
+                            index_gt = -1;
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Select session as unmovable reference");
+
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::BeginDisabled(!session.visible || session.is_ground_truth || is_loop_closure_gui);
+                        if (ImGui::RadioButton("##gizmo", &index_gizmo, static_cast<int>(i)) && old_index_gizmo == i)
+                            index_gizmo = -1;
+                        ImGui::EndDisabled();
+
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::BeginDisabled(!session.visible);
+                        ImGui::ColorEdit3("##color", session.render_color, ImGuiColorEditFlags_NoInputs);
+                        ImGui::EndDisabled();
+                        for (auto& pc : clouds)
                         {
-                            pc.traj_color[0] = sessions[i].render_color[0];
-                            pc.traj_color[1] = sessions[i].render_color[1];
-                            pc.traj_color[2] = sessions[i].render_color[2];
-                            pc.render_color[0] = sessions[i].render_color[0];
-                            pc.render_color[1] = sessions[i].render_color[1];
-                            pc.render_color[2] = sessions[i].render_color[2];
+                            pc.traj_color[0] = session.render_color[0];
+                            pc.traj_color[1] = session.render_color[1];
+                            pc.traj_color[2] = session.render_color[2];
+                            pc.render_color[0] = session.render_color[0];
+                            pc.render_color[1] = session.render_color[1];
+                            pc.render_color[2] = session.render_color[2];
                         }
                     }
-                    ImGui::EndDisabled();
-
-                    //
-                    if (sessions[i].point_clouds_container.point_clouds.size() > 0)
-                    {
-                        if (sessions[i].point_clouds_container.point_clouds[0].local_trajectory.size() > 0)
-                        {
-                            if (sessions[i]
-                                    .point_clouds_container.point_clouds[sessions[i].point_clouds_container.point_clouds.size() - 1]
-                                    .local_trajectory.size() > 0)
-                            {
-                                ImGui::SameLine();
-
-                                int index_last = sessions[i].point_clouds_container.point_clouds.size() - 1;
-                                int index_last2 = sessions[i].point_clouds_container.point_clouds[index_last].local_trajectory.size() - 1;
-
-                                ImGui::Text(
-                                    "Timestamp range: <%.0f, %.0f>",
-                                    sessions[i].point_clouds_container.point_clouds[0].local_trajectory[0].timestamps.first,
-                                    sessions[i]
-                                        .point_clouds_container.point_clouds[index_last]
-                                        .local_trajectory[index_last2]
-                                        .timestamps.first);
-                            }
-                        }
-                    }
+                    ImGui::PopID();
                 }
+                ImGui::EndTable();
             }
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (sessionsReady)
             {
                 if ((old_index_gt != index_gt) || (old_index_gizmo != index_gizmo))
                 {
@@ -2686,7 +2710,7 @@ void settings_gui()
 
             ImGui::NewLine();
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (sessionsReady)
             {
                 number_visible_sessions = 0;
 
@@ -2714,7 +2738,7 @@ void settings_gui()
                 if (!is_loop_closure_gui)
                 {
                     static int nr_iter = 100;
-                    ImGui::SetNextItemWidth(ImGuiNumberWidth);
+                    ImGui::PushItemWidth(ImGuiNumberWidth);
                     ImGui::InputInt("Number of iterations", &nr_iter);
                     if (nr_iter < 1)
                         nr_iter = 1;
@@ -2765,6 +2789,7 @@ void settings_gui()
                     }
                     ImGui::SameLine();
                     ImGui::InputDouble("search_radius", &search_radius);
+                    ImGui::PopItemWidth();
                     if (search_radius < 0.01)
                         search_radius = 0.01;
                 }
