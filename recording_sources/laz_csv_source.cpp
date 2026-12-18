@@ -42,7 +42,8 @@ static InputFileSpan imu_file_span(const std::string& file, const Imu& samples)
     return span;
 }
 
-std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input_file_names, bool debugMsg)
+std::unique_ptr<LazCsvSource> LazCsvSource::open(
+    std::vector<std::string>& input_file_names, bool debugMsg, bool validate, std::stop_token stop)
 {
     std::sort(input_file_names.begin(), input_file_names.end());
     std::vector<std::string> csv_files, laz_files;
@@ -92,8 +93,11 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
         return s.size() > 4 ? s.substr(s.size() - 4) : s;
     };
 
+    bool has_missing_chunk = false;
     for (size_t i = 0; i < laz_files.size(); i++)
     {
+        if (stop.stop_requested())
+            return nullptr;
         std::string lfs = get4index(laz_files[i]);
 
         bool found = false;
@@ -109,12 +113,15 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
 
         if (!found)
         {
+            has_missing_chunk = true;
             std::cout << "\n!!! there is no CSV file for: " << laz_files[i] << " !!! \n\n";
         }
     }
 
     for (size_t i = 0; i < csv_files.size(); i++)
     {
+        if (stop.stop_requested())
+            return nullptr;
         std::string lfs = get4index(csv_files[i]);
 
         bool found = false;
@@ -130,11 +137,15 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
 
         if (!found)
         {
+            has_missing_chunk = true;
             std::cout << "\n!!! there is no LAZ file for: " << csv_files[i] << " !!! \n\n";
         }
     }
 
-    if (input_file_names.size() <= 2)
+    if (validate && (has_missing_chunk || laz_files.size() != csv_files.size() || laz_files.empty()))
+        throw std::invalid_argument("Recording needs matched LiDAR and IMU file pairs");
+
+    if (!validate && input_file_names.size() <= 2)
     {
         std::cout << "Not enough files to continue: " << input_file_names.size() << std::endl;
         return nullptr;
@@ -153,7 +164,7 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
     }
 
     // --- Calibration and IMU setup
-    const auto preloadedCalibration = MLvxCalib::GetCalibrationFromFile(calibrationFile);
+    const auto preloadedCalibration = MLvxCalib::GetCalibrationFromFile(calibrationFile, validate);
     const std::string imuSnToUse = MLvxCalib::GetImuSnToUse(calibrationFile);
     const auto idToSn = MLvxCalib::GetIdToSnMapping(sn_file);
 
@@ -192,6 +203,8 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
                 }
             }
             spdlog::error(err.str());
+            if (validate)
+                throw std::invalid_argument(err.str());
             throw std::runtime_error(err.str());
         }
     }
@@ -225,6 +238,8 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
 
         if (hasError)
         {
+            if (validate)
+                throw std::invalid_argument("Invalid calibration or missing sensor serial number");
             std::cerr << "Press ENTER to exit...\n";
             std::cin.get();
             std::exit(EXIT_FAILURE);
@@ -260,6 +275,8 @@ std::unique_ptr<LazCsvSource> LazCsvSource::open(std::vector<std::string>& input
 
     std::unique_ptr<LazCsvSource> source(new LazCsvSource());
     source->working_directory_ = working_directory;
+    source->validate_ = validate;
+    source->stop_ = stop;
     source->sn_file_ = sn_file;
     source->imu_number_to_use_ = MLvxCalib::GetImuIdToUse(idToSn, imuSnToUse);
     // --- Precompute calibration once (major optimization)
@@ -294,7 +311,12 @@ std::string LazCsvSource::chunkName(size_t i) const
 
 std::vector<Point3Di> LazCsvSource::loadPoints(size_t i, const PointFilter& filter) const
 {
-    auto data = load_point_cloud(laz_files_[i].c_str(), filter.omit_timestamp_zero, filter.xy_inner, filter.xy_outer, calibration_);
+    if (stop_.stop_requested())
+        return {};
+    auto data = load_point_cloud(
+        laz_files_[i].c_str(), filter.omit_timestamp_zero, filter.xy_inner, filter.xy_outer, calibration_, nullptr, validate_, stop_);
+    if (stop_.stop_requested())
+        return {};
     std::sort(
         data.begin(),
         data.end(),
@@ -319,11 +341,17 @@ ChunkStamp LazCsvSource::stamp(size_t i) const
 void LazCsvSource::loadImu(Imu& imu_data, std::vector<InputFileSpan>& imuSpans, const std::function<void(double)>&) const
 {
     std::cout << "loading IMU data from 'imu****.csv' using ID " << imu_number_to_use_ << " from reference '" << sn_file_ << "' ..\n";
-    load_mandeye_imu(csv_files_, working_directory_, imu_number_to_use_, imu_data, imuSpans);
+    load_mandeye_imu(csv_files_, working_directory_, imu_number_to_use_, imu_data, imuSpans, validate_, stop_);
 }
 
 void load_mandeye_imu(
-    const std::vector<std::string>& csv_files, const fs::path& folder, int imu_number, Imu& imu_data, std::vector<InputFileSpan>& imuSpans)
+    const std::vector<std::string>& csv_files,
+    const fs::path& folder,
+    int imu_number,
+    Imu& imu_data,
+    std::vector<InputFileSpan>& imuSpans,
+    bool validate,
+    std::stop_token stop)
 {
     // --- Load IMU data (still sequential, could parallelize later)
     const std::size_t minSize = csv_files.size();
@@ -336,9 +364,14 @@ void load_mandeye_imu(
         {
             for (size_t i = range.begin(); i < range.end(); ++i)
             {
-                imuChunks[i] = load_imu(csv_files[i].c_str(), imu_number);
+                if (stop.stop_requested())
+                    return;
+                imuChunks[i] = load_imu(csv_files[i].c_str(), imu_number, validate, stop);
             }
         });
+
+    if (stop.stop_requested())
+        return;
 
     for (size_t i = 0; i < minSize; ++i)
         imuSpans.push_back(imu_file_span(csv_files[i], imuChunks[i]));
@@ -371,8 +404,11 @@ void load_mandeye_imu(
             murataFiles.size(),
             [&](size_t i)
             {
-                murataChunks[i] = load_imu(murataFiles[i], imu_number);
+                if (!stop.stop_requested())
+                    murataChunks[i] = load_imu(murataFiles[i], imu_number, validate, stop);
             });
+        if (stop.stop_requested())
+            return;
         imuSpans.resize(imuSpans.size() - minSize);
         for (size_t i = 0; i < murataFiles.size(); ++i)
             imuSpans.push_back(imu_file_span(murataFiles[i], murataChunks[i]));

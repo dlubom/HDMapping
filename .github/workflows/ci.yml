@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'mcp/**']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
@@ -15,7 +15,7 @@ permissions:
 
 # A new push to a pull request cancels its older run; runs on main and releases always finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.draft && github.run_id || github.head_ref || startsWith(github.ref, 'refs/heads/mcp/') && github.ref_name || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +29,7 @@ jobs:
     needs: clang-format
     uses: ./.github/workflows/build.yml
 
-  # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
+  # Publish packages after both the installed and packaged products have passed relocation checks.
   package:
     name: Package
     needs: build

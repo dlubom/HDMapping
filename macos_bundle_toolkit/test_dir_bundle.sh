@@ -6,6 +6,10 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 cd "$fixture"
 mkdir -p build/bin first second real
+echo 0 > build/hdmapping-mcp-enabled.txt
+touch build/bin/hdmapping-orb-mur.fbow
+touch proj.db
+echo "$PWD/proj.db" > build/hdmapping-proj-database.txt
 native=$(uname -m)
 case "$native" in
     arm64) other=x86_64 ;;

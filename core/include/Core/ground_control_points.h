@@ -2,6 +2,7 @@
 
 #include <Core/point_clouds.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,12 @@ struct GroundControlPoint
     int index_to_node_inner; //!< Session (point cloud) index of the linked trajectory node; -1 if unlinked.
     int index_to_node_outer; //!< Pose index within that session's trajectory; -1 if unlinked.
 };
+
+//! True if the GCP stores only a target and no source trajectory node.
+inline bool is_unlinked(const GroundControlPoint& gcp)
+{
+    return gcp.index_to_node_inner == -1 && gcp.index_to_node_outer == -1;
+}
 
 //! True if the GCP is linked to an existing trajectory node of point_clouds_container. Unlinked GCPs only hold
 //! coordinates and are left out of registration and optimization.
@@ -64,7 +71,7 @@ public:
     int add_unlinked(const std::vector<std::string>& names, const std::vector<Eigen::Vector2d>& positions_xy, double sigma_xy);
 
 #if WITH_GUI == 1
-    void imgui(PointClouds& point_clouds_container);
+    void imgui(PointClouds& point_clouds_container, const std::function<void()>& align = {});
     void render(const PointClouds& point_clouds_container);
     void draw_ellipse(const Eigen::Matrix3d& covar, const Eigen::Vector3d& mean, const Eigen::Vector3f& color, float nstd = 1);
 #endif

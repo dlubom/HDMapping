@@ -43,7 +43,7 @@ jobs:
         uses: ./.github/actions/setup-build-tools
 
       - name: Configure
-        run: cmake -B build_pybind -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_PYBIND=ON
+        run: cmake -B build_pybind -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_PYBIND=ON -DBUILD_WITH_MCP=OFF
 
       - name: Build
         run: cmake --build build_pybind --config ${{ env.BUILD_TYPE }} --target pybind_all --parallel 2

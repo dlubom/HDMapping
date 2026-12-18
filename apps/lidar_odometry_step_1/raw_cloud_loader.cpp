@@ -13,8 +13,10 @@ static std::string stamp_change(const RawCloudLoader& L, size_t i)
     return {};
 }
 
-bool RawCloudLoader::ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i)
+bool RawCloudLoader::ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i, std::stop_token stop)
 {
+    if (stop.stop_requested())
+        return false;
     if (loaded[i] || done[i] || n[i] == 0)
         return true;
     const auto refuse = [&](const std::string& what, const std::string& why)
@@ -25,7 +27,10 @@ bool RawCloudLoader::ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i)
     };
     if (const std::string why = stamp_change(*this, i); !why.empty())
         return refuse("changed or vanished since it was first read", why);
-    ppf[i] = source->loadPoints(i, filter);
+    auto points = source->loadPoints(i, filter);
+    if (stop.stop_requested())
+        return false;
+    ppf[i] = std::move(points);
     // checked again after the read, so a file replaced while it was being opened is refused too
     std::string why = stamp_change(*this, i);
     if (why.empty() && ppf[i].size() != n[i])

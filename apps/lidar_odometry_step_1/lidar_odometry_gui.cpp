@@ -15,10 +15,12 @@
 #undef ShowCursor
 #endif
 
+#include "laz_csv_source.h"
 #include "lidar_odometry.h"
 #include "lidar_odometry_utils.h"
 #include "recording_source_factory.h"
 #include "render_cache.h"
+#include "toml_io.h"
 #include "trajectory_follow.h"
 
 #include <Core/export_laz.h>
@@ -30,9 +32,18 @@
 #include <Core/session.h>
 #include <RaylibWidgets/PlatformKeys.h>
 
-#include "toml_io.h"
+#ifdef HDMAPPING_GUI_BRIDGE
+#include "odometry_capture.h"
+#include "recording_capture.h"
+#include "step1_parameters.h"
+#include <HDMapping/Processing/GuiStateBridge.h>
+#include <HDMapping/Processing/GuiStateConnection.h>
+#endif
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
+#include <HDMapping/SessionPaths.h>
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -175,7 +186,7 @@ void publish_trajectory_preview(const std::vector<WorkerData>& source, bool forc
     last_update = now;
 }
 
-std::string working_directory = "";
+fs::path working_directory;
 bool initial_transformation_gizmo = false;
 
 float m_gizmo[] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -191,7 +202,9 @@ LidarOdometryParams params;
 std::vector<std::string> csv_files;
 std::vector<std::string> sn_files;
 std::string imuSnToUse;
+#ifndef HDMAPPING_GUI_BRIDGE
 Session session;
+#endif
 
 std::vector<std::vector<Point3Di>> pointsPerFile;
 Imu imu_data;
@@ -214,6 +227,9 @@ std::string completionMessage;
 bool pipelinePending = false;
 bool pendingCompute = true, pendingSave = true;
 std::string pendingFolder;
+#ifdef HDMAPPING_GUI_BRIDGE
+bool nativeOpening = false;
+#endif
 void startPipeline(const std::string& folder, bool compute, bool save);
 void openData(const std::string& folder = "", bool compute = true, bool save = true);
 // What the next startPipeline() loads: a recording an options window already opened, or paths the kind opens in step1()
@@ -249,6 +265,356 @@ static void load_progress_gui()
     std::snprintf(text, sizeof(text), "Point clouds %zu / %zu", done, total);
     ImGui::ProgressBar(static_cast<float>(done) / static_cast<float>(total), ImVec2(400.0f, 0.0f), text);
 }
+
+#ifdef HDMAPPING_GUI_BRIDGE
+namespace proc = HDMapping::Processing;
+namespace
+{
+    using json = nlohmann::json;
+    std::optional<json> previousOdometryParameters;
+    fs::path recordingDirectory;
+
+    struct PendingStep1
+    {
+        std::string operation;
+        json scope;
+        bool writesState;
+    };
+
+    struct Step1JobView
+    {
+        std::string id;
+        std::string status;
+        std::string message;
+        std::string destination;
+        json progress = json::object();
+        bool finished = false;
+        bool cancelRequested = false;
+    };
+
+    enum class JobRequest
+    {
+        Submit,
+        Poll,
+        Cancel,
+    };
+
+    std::optional<PendingStep1> pendingStep1;
+    std::optional<Step1JobView> step1Job;
+    std::optional<JobRequest> step1JobRequest;
+    std::chrono::steady_clock::time_point nextJobPoll;
+    std::uint64_t requestSequence = 0;
+    std::unique_ptr<proc::GuiStateBridge> guiState;
+    std::unique_ptr<proc::GuiStateConnection> guiConnection;
+
+    json odometryParameters()
+    {
+        auto values = Step1Parameters(params);
+        auto visible = json::array();
+        for (size_t i = 0; i < worker_data.size(); ++i)
+            if (worker_data[i].show)
+                visible.push_back(i);
+        values["selected_chunks"] = std::move(visible);
+        values["range"] = { index_begin, index_end };
+        values["initial_transform"] = std::vector<double>(params.m_g.data(), params.m_g.data() + 16);
+        values["prepared"] = step_1_done;
+        values["processed"] = step_2_done;
+        values["recording_directory"] = sessionPathText(recordingDirectory);
+        return values;
+    }
+
+    bool odometryBusy()
+    {
+        return loRunning || pipelinePending || pendingStep1.has_value() || (step1Job && !step1Job->finished) || guiState->Reserved();
+    }
+
+    proc::StateSummary describeOdometry()
+    {
+        return { {},
+                 odometryParameters(),
+                 { { "step", 1 },
+                   { "busy", odometryBusy() },
+                   { "directory", sessionPathText(recordingDirectory) },
+                   { "chunks", worker_data.size() },
+                   { "prepared", step_1_done } } };
+    }
+
+    proc::MutationResult mutateOdometry(const proc::OperationRequest& request)
+    {
+        if (pendingStep1)
+            return proc::OperationError{ "state_busy", "Odometry owns the prepared data", json::object() };
+        if (request.operation != "step1.set_parameters" || !request.scope.empty() || request.parameters.empty())
+            return proc::OperationError{ "invalid_request", "Expected odometry parameters and an empty scope", json::object() };
+        if (auto error = ApplyStep1Parameters(request.parameters, params))
+            return *error;
+        return describeOdometry();
+    }
+
+    std::unique_ptr<proc::CaptureSource> pinOdometry(const proc::OperationRequest& request)
+    {
+        auto settings = odometryParameters();
+        settings["apply_to_gui"] = true;
+        if (request.scope.contains("recording_directory") &&
+            (request.operation == "step1.load" || request.operation == "step1.prepare" || request.operation == "step1.odometry"))
+        {
+            auto recording = sessionPathFromText(request.scope.at("recording_directory").get<std::string>());
+            std::unique_ptr<proc::CaptureSource> reference;
+            if (!params.reference_points.empty())
+            {
+                static const std::vector<WorkerData> noWorkers;
+                reference = std::make_unique<OdometryCapture>(request.target, noWorkers, params, json::object());
+            }
+            return std::make_unique<proc::RecordingCapture>(
+                request.target, std::move(recording), fs::path{}, std::move(settings), std::move(reference));
+        }
+        std::vector<fs::path> references;
+        if (request.operation == "step1.reference" && request.scope.value("mode", "") == "load")
+            for (const auto& file : request.scope.at("files").get<std::vector<std::string>>())
+                references.push_back(sessionPathFromText(file));
+        return std::make_unique<OdometryCapture>(request.target, worker_data, params, std::move(settings), std::move(references));
+    }
+
+    std::optional<proc::OperationError> applyOdometry(const proc::ArtifactManifest& artifact)
+    {
+        auto snapshot = proc::ReadSnapshot(artifact.snapshot);
+        if (auto* error = std::get_if<proc::OperationError>(&snapshot))
+            return *error;
+        const auto& contents = std::get<proc::SnapshotContents>(snapshot);
+        if (contents.kind != "step1_prepared")
+            return proc::OperationError{ "incompatible_result", "Expected a prepared odometry workspace", json::object() };
+
+        const auto& values = contents.parameters;
+        LidarOdometryParams validated{};
+        if (auto error = ApplyStep1Parameters(values, validated))
+            return error;
+
+        const auto directory = sessionPathFromText(values.value("recording_directory", std::string{}));
+        const auto range = values.value("range", std::array{ -1, -1 });
+        const auto prepared = values.value("prepared", true);
+        const auto processed = values.value("processed", false);
+        const auto hadReferences = !params.reference_points.empty();
+        proc::RunContext context{};
+        if (auto error = RestoreOdometry(contents, worker_data, params, context))
+            return error;
+        remove_cache(params); // Any previous native run's caches are no longer in use.
+        params.working_directory_cache.clear();
+        ApplyStep1Parameters(values, params);
+
+        step_1_done = prepared;
+        step_2_done = processed;
+        calculations_failed = false;
+        recordingDirectory = directory;
+        index_begin = range[0];
+        index_end = range[1];
+        if (index_end >= 0 && static_cast<std::size_t>(index_end) < worker_data.size() &&
+            !worker_data[index_end].intermediate_trajectory.empty())
+            stretch_gizmo_m = worker_data[index_end].intermediate_trajectory.front();
+        const auto& pose = gizmo_stretch_interval ? stretch_gizmo_m : params.m_g;
+        std::transform(
+            pose.data(),
+            pose.data() + 16,
+            m_gizmo,
+            [](double v)
+            {
+                return static_cast<float>(v);
+            });
+        if (recordingDirectory.empty())
+            SetWindowTitle(winTitle.c_str());
+        else
+            SetWindowTitle((winTitle + " - " + sessionPathText(directory.filename())).c_str());
+        if (!hadReferences && !params.reference_points.empty())
+            show_reference_points = true;
+        trajectory_points_dirty = true;
+        publish_trajectory_preview(worker_data, true);
+        if (!worker_data.empty() && !worker_data.back().intermediate_trajectory.empty())
+            publish_processing_head(worker_data.back().intermediate_trajectory.back().translation());
+        return std::nullopt;
+    }
+
+    void connectOdometry()
+    {
+        guiState = std::make_unique<proc::GuiStateBridge>(
+            proc::GuiStateCallbacks{ describeOdometry,
+                                     mutateOdometry,
+                                     [](proc::TargetRef target)
+                                     {
+                                         return pinOdometry({ {}, std::move(target), json::object(), json::object() });
+                                     },
+                                     applyOdometry,
+                                     pinOdometry });
+        guiConnection = std::make_unique<proc::GuiStateConnection>(*guiState, "lidar_odometry_step_1");
+    }
+
+    void reportJobError(const std::string& message)
+    {
+        step1Job.emplace();
+        step1Job->status = "Failed";
+        step1Job->message = message;
+        step1Job->finished = true;
+    }
+
+    void submitStep1(std::string operation, json scope, bool writesState)
+    {
+        if (odometryBusy())
+            return;
+        step1Job.emplace();
+        step1Job->status = "Submitting";
+        step1Job->destination = scope.value("destination", std::string{});
+        pendingStep1 = PendingStep1{ std::move(operation), std::move(scope), writesState };
+    }
+
+    void submitExport(const fs::path& file, std::string mode, bool selected = false)
+    {
+        try
+        {
+            json scope{ { "mode", std::move(mode) }, { "destination", sessionPathText(fs::absolute(file)) } };
+            if (selected)
+                scope["selected"] = true;
+            submitStep1("step1.export", std::move(scope), false);
+        } catch (const std::exception& error)
+        {
+            reportJobError(error.what());
+        }
+    }
+
+    std::string cloudExportMode(const fs::path& file)
+    {
+        auto extension = file.extension().string();
+        std::ranges::transform(
+            extension,
+            extension.begin(),
+            [](unsigned char c)
+            {
+                return static_cast<char>(std::tolower(c));
+            });
+        return extension == ".las" ? "las" : "laz";
+    }
+
+    void recordJob(const json& record)
+    {
+        auto& job = *step1Job;
+        job.id = record.at("job_id").get<std::string>();
+        job.status = record.at("status").get<std::string>();
+        job.progress = record.at("progress");
+        const auto apply = record.value("gui_apply_status", std::string{});
+        job.finished = job.status == "failed" || job.status == "interrupted" || job.status == "cancelled" ||
+            (job.status == "completed" && apply != "pending");
+        job.message.clear();
+        if (record.contains("error"))
+            job.message = record.at("error").value("message", std::string{});
+        else if (job.status == "completed")
+        {
+            if (apply == "pending")
+                job.message = "Applying result";
+            else if (apply != "applied" && apply != "not_requested")
+                job.message = "Result saved. Workspace update: " + apply;
+        }
+    }
+
+    void pollStep1Job(bool closing = false)
+    {
+        using namespace std::chrono_literals;
+        if (auto reply = guiConnection->TakeJobReply())
+        {
+            const auto action = *step1JobRequest;
+            step1JobRequest.reset();
+            if (action == JobRequest::Submit)
+                pendingStep1.reset();
+            if (const auto* error = std::get_if<proc::OperationError>(&*reply))
+            {
+                if (action == JobRequest::Submit || (action == JobRequest::Poll && error->code != "job_transport_failed"))
+                    reportJobError(error->message);
+                else if (step1Job)
+                    step1Job->message = error->message;
+            }
+            else
+                recordJob(std::get<json>(*reply));
+        }
+        if (step1JobRequest)
+            return;
+        if (pendingStep1)
+        {
+            auto& pending = *pendingStep1;
+            if (pending.scope.contains("recording_directory"))
+                guiState->Open();
+            const auto target = guiState->Target();
+            json operation{ { "operation", pending.operation },
+                            { "target", { { "state_id", target.state_id }, { "revision", target.revision } } },
+                            { "scope", pending.scope },
+                            { "parameters", json::object() } };
+            guiConnection->RequestJob(
+                "jobs.submit",
+                { { "request_key", target.state_id + "-" + std::to_string(++requestSequence) },
+                  { "operation", std::move(operation) },
+                  { "capture_source", target.state_id },
+                  { "source", "gui" },
+                  { "access", pending.writesState ? "mutate" : "read" } });
+            step1JobRequest = JobRequest::Submit;
+            return;
+        }
+        if (closing || !step1Job || step1Job->finished)
+            return;
+        if (step1Job->cancelRequested)
+        {
+            guiConnection->RequestJob("jobs.cancel", step1Job->id);
+            step1JobRequest = JobRequest::Cancel;
+            step1Job->cancelRequested = false;
+        }
+        else if (std::chrono::steady_clock::now() >= nextJobPoll)
+        {
+            guiConnection->RequestJob("jobs.get", step1Job->id);
+            step1JobRequest = JobRequest::Poll;
+            nextJobPoll = std::chrono::steady_clock::now() + 400ms;
+        }
+    }
+
+    void step1JobWindow()
+    {
+        if (!step1Job)
+            return;
+        auto& job = *step1Job;
+        ImGui::Begin("Step 1 job", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::TextUnformatted(job.status.c_str());
+        if (!job.id.empty())
+            ImGui::Text("Job %s", job.id.c_str());
+        const auto& progress = job.progress;
+        const auto label = progress.value("stage", std::string{});
+        const auto total = progress.value("total", 0.0);
+        if (!job.finished && total > 0)
+        {
+            const auto fraction = std::clamp(progress.value("current", 0.0) / total, 0.0, 1.0);
+            ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0f, 0.0f), label.c_str());
+#ifdef _WIN32
+            SetTaskbarProgress(fraction);
+#endif
+        }
+        else if (!job.finished && !label.empty())
+            ImGui::TextUnformatted(label.c_str());
+        if (const auto message = progress.value("message", std::string{}); !job.finished && !message.empty())
+            ImGui::TextWrapped("%s", message.c_str());
+        if (!job.message.empty())
+            ImGui::TextWrapped("%s", job.message.c_str());
+        if (job.status == "completed" && !job.destination.empty())
+            ImGui::TextWrapped("%s", job.destination.c_str());
+        if (job.finished)
+        {
+#ifdef _WIN32
+            ClearTaskbarProgress();
+#endif
+            if (ImGui::Button("Dismiss"))
+                step1Job.reset();
+        }
+        else if (!job.id.empty() && job.status != "cancelling" && job.status != "completed")
+        {
+            ImGui::BeginDisabled(job.cancelRequested || step1JobRequest == JobRequest::Cancel);
+            if (ImGui::Button("Cancel job"))
+                job.cancelRequested = true;
+            ImGui::EndDisabled();
+        }
+        ImGui::End();
+    }
+} // namespace
+#endif
 
 static void resources_gui()
 {
@@ -315,33 +681,6 @@ static void resources_gui()
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////////
-
-void set_lidar_odometry_default_params(LidarOdometryParams& params)
-{
-    params.decimation = 0.01;
-    params.in_out_params_indoor.resolution_X = 0.1;
-    params.in_out_params_indoor.resolution_Y = 0.1;
-    params.in_out_params_indoor.resolution_Z = 0.1;
-
-    params.in_out_params_outdoor.resolution_X = 0.3;
-    params.in_out_params_outdoor.resolution_Y = 0.3;
-    params.in_out_params_outdoor.resolution_Z = 0.3;
-
-    params.filter_threshold_xy_inner = 0.3;
-    params.filter_threshold_xy_outer = 70.0;
-    params.threshould_output_filter = 0.3;
-
-    params.use_robust_and_accurate_lidar_odometry = false;
-    params.distance_bucket = 0.2;
-    params.polar_angle_deg = 10.0;
-    params.azimutal_angle_deg = 10.0;
-    params.robust_and_accurate_lidar_odometry_iterations = 20;
-
-    params.max_distance_lidar = 70.0;
-    params.nr_iter = 1000;
-    params.sliding_window_trajectory_length_threshold = 200;
-    params.real_time_threshold_seconds = 10;
-}
 
 // Helper function to format time in human-readable format
 std::string formatTime(double seconds)
@@ -746,7 +1085,7 @@ void step1(const std::string& input_folder_name, const std::atomic<bool>& loPaus
     const auto paths = std::exchange(pending_paths, {});
 
     std::cout << "Selected recording: '" << input_folder_name << "'" << std::endl;
-    check_output_folders(input_folder_name, params.session_cache_choice); // before anything is loaded
+    check_output_folders(sessionPathFromText(input_folder_name), params.session_cache_choice); // before anything is loaded
 
     std::string error;
     if (!recording && kind)
@@ -763,7 +1102,7 @@ void step1(const std::string& input_folder_name, const std::atomic<bool>& loPaus
         InputFileSpans spans;
         loaded = load_data(recording, params, pointsPerFile, imu_data, spans);
         if (loaded)
-            working_directory = recording->workingDirectory().string();
+            working_directory = recording->workingDirectory();
     }
     if (loaded)
     {
@@ -918,11 +1257,8 @@ void settings_gui()
         if (!simple_gui)
         {
             ImGui::SetNextItemWidth(ImGuiNumberWidth);
-            ImGui::InputInt("Threshold nr poses", &params.threshold_nr_poses);
-            if (params.threshold_nr_poses < 1)
-            {
-                params.threshold_nr_poses = 1;
-            }
+            if (ImGui::InputInt("Threshold nr poses", &params.threshold_nr_poses))
+                params.threshold_nr_poses = std::max(1, params.threshold_nr_poses);
 
             ImGui::SetNextItemWidth(ImGuiNumberWidth);
             ImGui::InputDouble("IMU target rate [Hz]", &params.imu_target_rate_hz, 0.0, 0.0, "%.1f");
@@ -1012,53 +1348,24 @@ void settings_gui()
             ImGui::NewLine();
             ImGui::Text("NDT bucket size (inner/outer)");
             ImGui::PushItemWidth(ImGuiNumberWidth);
-            ImGui::InputDouble("##x", &params.in_out_params_indoor.resolution_X, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(xText);
-            if (params.in_out_params_indoor.resolution_X < 0.01)
+            const auto editResolution = [](const char* label, double& resolution, const char* tooltip)
             {
-                params.in_out_params_indoor.resolution_X = 0.01;
-            }
+                if (ImGui::InputDouble(label, &resolution, 0.0, 0.0, "%.3f"))
+                    resolution = std::max(0.01, resolution);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", tooltip);
+            };
+            editResolution("##x", params.in_out_params_indoor.resolution_X, xText);
             ImGui::SameLine();
-            ImGui::InputDouble("X##ndt", &params.in_out_params_outdoor.resolution_X, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(xText);
-            if (params.in_out_params_outdoor.resolution_X < 0.01)
-            {
-                params.in_out_params_outdoor.resolution_X = 0.01;
-            }
+            editResolution("X##ndt", params.in_out_params_outdoor.resolution_X, xText);
 
-            ImGui::InputDouble("##y", &params.in_out_params_indoor.resolution_Y, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(yText);
-            if (params.in_out_params_indoor.resolution_Y < 0.01)
-            {
-                params.in_out_params_indoor.resolution_Y = 0.01;
-            }
+            editResolution("##y", params.in_out_params_indoor.resolution_Y, yText);
             ImGui::SameLine();
-            ImGui::InputDouble("Y##ndt", &params.in_out_params_outdoor.resolution_Y, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(yText);
-            if (params.in_out_params_outdoor.resolution_Y < 0.01)
-            {
-                params.in_out_params_outdoor.resolution_Y = 0.01;
-            }
+            editResolution("Y##ndt", params.in_out_params_outdoor.resolution_Y, yText);
 
-            ImGui::InputDouble("##z", &params.in_out_params_indoor.resolution_Z, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(zText);
-            if (params.in_out_params_indoor.resolution_Z < 0.01)
-            {
-                params.in_out_params_indoor.resolution_Z = 0.01;
-            }
+            editResolution("##z", params.in_out_params_indoor.resolution_Z, zText);
             ImGui::SameLine();
-            ImGui::InputDouble("Z##ndt", &params.in_out_params_outdoor.resolution_Z, 0.0, 0.0, "%.3f");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(zText);
-            if (params.in_out_params_outdoor.resolution_Z < 0.01)
-            {
-                params.in_out_params_outdoor.resolution_Z = 0.01;
-            }
+            editResolution("Z##ndt", params.in_out_params_outdoor.resolution_Z, zText);
 
             ImGui::NewLine();
 
@@ -1086,9 +1393,10 @@ void settings_gui()
             if (!params.use_vqf)
             {
                 // Fusion-specific parameters
-                static int fusionConvention; // 0=NWU, 1=ENU, 2=NED
-                if (fusionConvention < 0 || fusionConvention > 2)
-                    fusionConvention = 0;
+                int fusionConvention = params.fusionConventionNwu ? 0
+                    : params.fusionConventionEnu                  ? 1
+                    : params.fusionConventionNed                  ? 2
+                                                                  : -1;
 
                 ImGui::Text("Fusion convention: ");
                 if (ImGui::IsItemHovered())
@@ -1096,21 +1404,24 @@ void settings_gui()
                         "Coordinate system conventions for sensor fusion defining how the axes are oriented relative to world frame");
 
                 ImGui::SameLine();
-                ImGui::RadioButton("NWU", &fusionConvention, 0);
+                bool conventionChanged = ImGui::RadioButton("NWU", &fusionConvention, 0);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("North West Up");
                 ImGui::SameLine();
-                ImGui::RadioButton("ENU", &fusionConvention, 1);
+                conventionChanged |= ImGui::RadioButton("ENU", &fusionConvention, 1);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("East North Up");
                 ImGui::SameLine();
-                ImGui::RadioButton("NED", &fusionConvention, 2);
+                conventionChanged |= ImGui::RadioButton("NED", &fusionConvention, 2);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("North East Down");
 
-                params.fusionConventionNwu = (fusionConvention == 0);
-                params.fusionConventionEnu = (fusionConvention == 1);
-                params.fusionConventionNed = (fusionConvention == 2);
+                if (conventionChanged)
+                {
+                    params.fusionConventionNwu = (fusionConvention == 0);
+                    params.fusionConventionEnu = (fusionConvention == 1);
+                    params.fusionConventionNed = (fusionConvention == 2);
+                }
 
                 ImGui::InputDouble("Fusion gain", &params.fusion_gain, 0.0, 0.0, "%.3f");
                 if (ImGui::IsItemHovered())
@@ -1331,8 +1642,12 @@ void settings_gui()
         {
             if (ImGui::Button("Point cloud consistency and trajectory smoothness"))
             {
+#ifdef HDMAPPING_GUI_BRIDGE
+                submitStep1("step1.consistency", json::object(), true);
+#else
                 run_consistency(worker_data, params);
                 trajectory_points_dirty = true;
+#endif
             }
             if (ImGui::IsItemHovered())
             {
@@ -1365,9 +1680,14 @@ void settings_gui()
 
                 if (output_file_name.size() > 0)
                 {
+#ifdef HDMAPPING_GUI_BRIDGE
+                    const auto file = sessionPathFromText(output_file_name);
+                    submitExport(file, cloudExportMode(file));
+#else
                     session.fill_session_from_worker_data(worker_data, false, true, true, params.threshould_output_filter);
                     // save_all_to_las(session, output_file_name, false);
                     save_all_to_las(session, output_file_name, true, true);
+#endif
                 }
             }
         }
@@ -1438,23 +1758,47 @@ void settings_gui()
 
                 if (output_file_name.size() > 0)
                 {
+#ifdef HDMAPPING_GUI_BRIDGE
+                    submitExport(sessionPathFromText(output_file_name), "trajectory");
+#else
                     save_trajectory_to_ascii(worker_data, output_file_name);
+#endif
                 }
             }
 
             ImGui::NewLine();
             ImGui::Text("Reference point clouds for initial alignment:");
 
+#ifndef HDMAPPING_GUI_BRIDGE
             static std::vector<std::string> input_file_names;
+#endif
 
             if (ImGui::Button("Load laz/las files"))
             {
+#ifdef HDMAPPING_GUI_BRIDGE
+                const auto input_file_names = mandeye::fd::OpenFileDialog("Load laz/las files", mandeye::fd::LAS_LAZ_filter, true);
+                if (!input_file_names.empty())
+                {
+                    try
+                    {
+                        auto files = json::array();
+                        for (const auto& input : input_file_names)
+                            files.push_back(sessionPathText(fs::absolute(sessionPathFromText(input))));
+                        show_reference_points = true;
+                        submitStep1("step1.reference", { { "mode", "load" }, { "files", std::move(files) } }, true);
+                    } catch (const std::exception& error)
+                    {
+                        reportJobError(error.what());
+                    }
+                }
+#else
                 input_file_names = mandeye::fd::OpenFileDialog("Load laz/las files", mandeye::fd::LAS_LAZ_filter, true);
                 if (input_file_names.size() > 0)
                 {
                     show_reference_points = true;
                     load_reference_point_clouds(input_file_names, params);
                 }
+#endif
             }
 
             if (ImGui::Button("Set parameters for drone with Ouster (https://ntu-aris.github.io/ntu_viral_dataset/)"))
@@ -1469,7 +1813,11 @@ void settings_gui()
                 params.in_out_params_outdoor.resolution_Z = 2.0;
             }
 
+#ifdef HDMAPPING_GUI_BRIDGE
+            if (!params.reference_points.empty())
+#else
             if (!input_file_names.empty())
+#endif
             {
                 ImGui::Checkbox("Show points", &show_reference_points);
                 ImGui::SameLine();
@@ -1479,7 +1827,11 @@ void settings_gui()
 
                 if (ImGui::Button("Filter reference buckets"))
                 {
+#ifdef HDMAPPING_GUI_BRIDGE
+                    submitStep1("step1.reference", { { "mode", "filter" } }, true);
+#else
                     filter_reference_buckets(params);
+#endif
                 }
             }
 
@@ -1512,10 +1864,14 @@ void settings_gui()
                 {
                     if (ImGui::Button("Align to reference"))
                     {
+#ifdef HDMAPPING_GUI_BRIDGE
+                        submitStep1("step1.reference", { { "mode", "align" } }, true);
+#else
                         for (int i = 0; i < 30; i++)
                         {
                             align_to_reference(params.in_out_params_indoor, params.initial_points, params.m_g, params.buckets_indoor);
                         }
+#endif
                     }
                 }
             }
@@ -1636,6 +1992,13 @@ void settings_gui()
                 if (ImGui::Button("Export selected scans"))
                 {
                     auto output_file_name = mandeye::fd::SaveFileDialog("Save las/laz file", mandeye::fd::LAS_LAZ_filter, ".laz");
+#ifdef HDMAPPING_GUI_BRIDGE
+                    if (!output_file_name.empty())
+                    {
+                        const auto file = sessionPathFromText(output_file_name);
+                        submitExport(file, cloudExportMode(file), true);
+                    }
+#else
                     Eigen::Affine3d pose;
                     if (output_file_name.size() > 0)
                     {
@@ -1668,6 +2031,7 @@ void settings_gui()
                               << "0.0208355 -0.0634754 0.997766 0.0028499" << std::endl
                               << "0 0 0 1" << std::endl;
                     std::cout << "................................................." << std::endl;
+#endif
                 }
 
                 ImGui::SameLine();
@@ -1679,7 +2043,11 @@ void settings_gui()
 
                     if (output_file_name.size() > 0)
                     {
+#ifdef HDMAPPING_GUI_BRIDGE
+                        submitExport(sessionPathFromText(output_file_name), "poses", true);
+#else
                         session.point_clouds_container.save_poses(fs::path(output_file_name).string(), false);
+#endif
                     }
                 }
 
@@ -1717,6 +2085,9 @@ void settings_gui()
 
                     if (ImGui::Button("Accept Gizmo (only translation)"))
                     {
+#ifdef HDMAPPING_GUI_BRIDGE
+                        guiState->Changed();
+#endif
                         if (index_end < worker_data.size())
                         {
                             if (worker_data[index_end].intermediate_trajectory.size() > 0)
@@ -1854,7 +2225,7 @@ void progress_window()
     if (ImGui::SmallButton("Controls / Help (F1)"))
         info_gui = true;
 
-    ImGui::Text(("Working directory:\n'" + working_directory + "'").c_str());
+    ImGui::Text("Working directory:\n'%s'", sessionPathText(working_directory).c_str());
     recording_span_gui();
 
     // Calculate elapsed time and ETA
@@ -1968,10 +2339,29 @@ void progress_window()
 
 //! Hands paths to the recording kind that reads them: its options window when it has one, otherwise the pipeline, which
 //! opens them in the worker.
-void openRecording(const std::vector<fs::path>& paths, bool compute = true, bool save = true)
+static bool canOpenRecording()
 {
-    if (paths.empty())
+#ifdef HDMAPPING_GUI_BRIDGE
+    return !odometryBusy();
+#else
+    return !loRunning && !pipelinePending;
+#endif
+}
+
+static void queueNativePipeline(const std::string& folder, bool compute, bool save)
+{
+    pendingFolder = folder;
+    pendingCompute = compute;
+    pendingSave = save;
+    pipelinePending = true;
+}
+
+void openRecording(std::vector<fs::path> paths, bool compute = true, bool save = true)
+{
+    if (paths.empty() || !canOpenRecording())
         return;
+    for (auto& path : paths)
+        path = fs::absolute(path);
     const auto kind = RecordingSourceFactory::find(paths);
     if (!kind)
     {
@@ -1988,9 +2378,21 @@ void openRecording(const std::vector<fs::path>& paths, bool compute = true, bool
         source_config_save = save;
         return;
     }
+    const auto folder = recording_folder(paths);
+#ifdef HDMAPPING_GUI_BRIDGE
+    // A managed snapshot holds an entire Mandeye folder and uses a private workspace for intermediate files.
+    // The local pipeline honors the selected cache location and writes any requested diagnostics next to the recording.
+    const bool local_outputs = params.save_preview_point_clouds || params.save_calibration_validation ||
+        current_cache_location(folder, params.session_cache_choice).kind != CacheKind::DataFolder;
+    if (paths.size() == 1 && kind->name() == LazCsvSource::name() && !local_outputs)
+    {
+        startPipeline(sessionPathText(folder), compute, save);
+        return;
+    }
+#endif
     pending_kind = kind;
-    pending_paths = paths;
-    startPipeline(recording_folder(paths).string(), compute, save);
+    pending_paths = std::move(paths);
+    queueNativePipeline(sessionPathText(folder), compute, save);
 }
 
 //! folder: recording folder to process; empty asks for one with a folder dialog.
@@ -1999,24 +2401,49 @@ void openData(const std::string& folder, bool compute, bool save)
 {
     const std::string input_folder_name = folder.empty() ? mandeye::fd::SelectFolder("Select Mandeye data folder") : folder;
     if (!input_folder_name.empty())
-        openRecording({ fs::path(input_folder_name) }, compute, save);
+        openRecording({ sessionPathFromText(input_folder_name) }, compute, save);
 }
 
 //! Asks for recording files of any registered kind and opens them.
 void openRecordingFiles()
 {
     const auto files = mandeye::fd::OpenFileDialog("Select recording", RecordingSourceFactory::fileFilters(), true);
-    openRecording(std::vector<fs::path>(files.begin(), files.end()));
+    std::vector<fs::path> paths;
+    for (const auto& file : files)
+        paths.push_back(sessionPathFromText(file));
+    openRecording(std::move(paths));
 }
 
 void startPipeline(const std::string& folder, bool compute, bool save)
 {
+#ifdef HDMAPPING_GUI_BRIDGE
+    if (odometryBusy())
+        return;
+    try
+    {
+        auto scope = json::object();
+        const auto recording = folder.empty() ? fs::path{} : fs::absolute(sessionPathFromText(folder));
+        if (!recording.empty())
+            scope["recording_directory"] = sessionPathText(recording);
+        if (save)
+        {
+            const auto& directory = recording.empty() ? recordingDirectory : recording;
+            scope["destination"] = sessionPathText(fs::absolute(get_next_result_path(directory)));
+        }
+        if (compute)
+            scope["save"] = save;
+        if ((compute || !recording.empty()) && full_debug_messages)
+            scope["debug"] = true;
+        submitStep1(compute ? "step1.odometry" : save ? "step1.save" : "step1.load", std::move(scope), compute || !recording.empty());
+    } catch (const std::exception& error)
+    {
+        reportJobError(error.what());
+    }
+#else
     if (loRunning)
         return;
-    pendingFolder = folder;
-    pendingCompute = compute;
-    pendingSave = save;
-    pipelinePending = true;
+    queueNativePipeline(folder, compute, save);
+#endif
 }
 
 //! Options window of the recording kind being opened; its Open button starts the pipeline.
@@ -2030,7 +2457,7 @@ static void source_config_window()
         if (source)
         {
             pending_recording = std::move(source);
-            startPipeline(pending_recording->workingDirectory().string(), source_config_compute, source_config_save);
+            queueNativePipeline(sessionPathText(pending_recording->workingDirectory()), source_config_compute, source_config_save);
             open = false;
         }
     }
@@ -2061,15 +2488,27 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
     loQuitting = false;
     if (!folder.empty())
     {
+#ifdef HDMAPPING_GUI_BRIDGE
+        nativeOpening = true;
+        guiState->Close();
+#endif
         // Dispose the previous run before changing the shared report/data pointers.
-        if (params.run_report && !params.working_directory_cache.empty())
+        if (!params.working_directory_cache.empty())
             remove_cache(params);
-        params.run_report = std::make_shared<RunReport>(folder, params.points_global_spill_directory, "gui");
+        params.working_directory_cache.clear();
+        working_directory.clear();
+        worker_data.clear();
+        pointsPerFile.clear();
+        imu_data.clear();
+        trajectory.clear();
+        params.initial_points.clear();
+        params.raw_cloud_loader.reset();
+        params.run_report = std::make_shared<RunReport>(sessionPathFromText(folder), params.points_global_spill_directory, "gui");
         params.load_progress = std::make_shared<LoadProgress>();
         step_1_done = step_2_done = false;
         calculations_failed = false;
         pendingLoadFolder = folder;
-        SetWindowTitle((winTitle + " - " + fs::path(folder).filename().string()).c_str());
+        SetWindowTitle((winTitle + " - " + sessionPathText(sessionPathFromText(folder).filename())).c_str());
     }
     if (folder.empty())
         publish_trajectory_preview(worker_data, true);
@@ -2132,7 +2571,7 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
                     completionMessage += "\n" + reason;
                 try
                 {
-                    const fs::path input = folder.empty() ? fs::path(working_directory) : fs::path(folder);
+                    const fs::path input = folder.empty() ? working_directory : sessionPathFromText(folder);
                     // a folder that is not writable gets no failure report: the popup is the report
                     if (!dynamic_cast<const NotWritableError*>(&error) && fs::is_directory(input))
                     {
@@ -2277,7 +2716,7 @@ static void quit_abandoned_run()
         params.run_report->finishOperation("cancelled");
         try
         {
-            const fs::path input = working_directory.empty() ? fs::path(pendingLoadFolder) : fs::path(working_directory);
+            const fs::path input = working_directory.empty() ? sessionPathFromText(pendingLoadFolder) : working_directory;
             if (fs::is_directory(input))
                 save_run_status_report(params, get_next_result_path(input.string()), "cancelled", "");
         } catch (const std::exception& error)
@@ -2341,6 +2780,33 @@ void display()
     if (loQuitting && (loParked || !loRunning))
         quit_abandoned_run();
 
+#ifdef HDMAPPING_GUI_BRIDGE
+    // The opening is closed to relay requests until the native pipeline finishes editing its data.
+    if (!loRunning)
+    {
+        if (nativeOpening)
+        {
+            nativeOpening = false;
+            recordingDirectory = working_directory;
+            index_begin = step_1_done ? 0 : -1;
+            index_end = step_1_done ? static_cast<int>(worker_data.size()) - 1 : -1;
+            guiState->Open();
+            previousOdometryParameters = odometryParameters();
+        }
+        if (!guiState->Reserved())
+        {
+            auto current = odometryParameters();
+            if (previousOdometryParameters && *previousOdometryParameters != current)
+                guiState->Changed();
+            previousOdometryParameters = std::move(current);
+        }
+        pollStep1Job();
+    }
+    const auto before = guiState->Target();
+    guiConnection->Poll();
+    if (!loRunning && before != guiState->Target())
+        previousOdometryParameters = odometryParameters();
+#endif
     if (loLoading)
     {
         ClearBackground(LIGHTGRAY);
@@ -2601,12 +3067,32 @@ void display()
 
     view_kbd_shortcuts();
 
-    // Drag and drop: the dropped files and folders go to the recording kind that reads them (see openRecording)
+#ifdef HDMAPPING_GUI_BRIDGE
+    step1JobWindow();
+    if (!loRunning && odometryBusy())
+    {
+        // Rendering and camera input above remain live during snapshot transfer.
+        takeDroppedFiles();
+        if (guiState->Reserved() && !step1Job)
+            ImGui::TextUnformatted("Processing data reserved");
+        end3DAndDrawLabels();
+        if (compass_ruler)
+            drawMiniCompassWithRuler();
+        rlImGuiEnd();
+        return;
+    }
+#endif
+    // The highest-priority registered kind handles the dropped files or folders.
     const auto dropped = takeDroppedFiles();
-    if (!dropped.empty() && !loRunning && !pipelinePending)
-        openRecording(std::vector<fs::path>(dropped.begin(), dropped.end()));
+    if (!dropped.empty() && canOpenRecording())
+    {
+        std::vector<fs::path> paths;
+        for (const auto& file : dropped)
+            paths.push_back(sessionPathFromText(file));
+        openRecording(std::move(paths));
+    }
 
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && !loRunning && !pipelinePending)
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && canOpenRecording())
     {
         openData();
 
@@ -2908,9 +3394,15 @@ void display()
 
             if (ImGui::BeginMenu("View"))
             {
+#ifdef HDMAPPING_GUI_BRIDGE
+                ImGui::BeginDisabled(params.initial_points.empty() && params.reference_points.empty());
+#else
                 ImGui::BeginDisabled(!(session.point_clouds_container.point_clouds.size() > 0));
+#endif
                 {
+#ifndef HDMAPPING_GUI_BRIDGE
                     auto tmp = point_size;
+#endif
                     ImGui::SetNextItemWidth(ImGuiNumberWidth);
                     ImGui::InputInt("Points size", &point_size);
                     if (ImGui::IsItemHovered())
@@ -2920,9 +3412,11 @@ void display()
                     else if (point_size > 10)
                         point_size = 10;
 
+#ifndef HDMAPPING_GUI_BRIDGE
                     if (tmp != point_size)
                         for (auto& point_cloud : session.point_clouds_container.point_clouds)
                             point_cloud.point_size = point_size;
+#endif
 
                     ImGui::Separator();
                 }
@@ -3068,7 +3562,7 @@ void display()
         settings_gui();
     }
 
-    if (!loRunning && source_config_ui)
+    if (source_config_ui && canOpenRecording())
         source_config_window();
 
     if (loRunning)
@@ -3078,7 +3572,11 @@ void display()
 
     if (info_gui)
     {
-        infoLines[infoLines.size() - 2] = "It saves session file in " + working_directory + "\\lio_result_*";
+#ifdef HDMAPPING_GUI_BRIDGE
+        infoLines[infoLines.size() - 2] = "It saves session file in " + sessionPathText(recordingDirectory / "lio_result_*");
+#else
+        infoLines[infoLines.size() - 2] = "It saves session file in " + sessionPathText(working_directory / "lio_result_*");
+#endif
         info_window(infoLines, appShortcuts);
     }
 
@@ -3275,14 +3773,27 @@ int main(int argc, char* argv[])
             params.publish_processing_head = publish_processing_head;
             initGL(&argc, argv, winTitle, display, mouse);
             trajectory_renderer.init();
-            if (force_gui && argc > 1)
-                openRecording(std::vector<fs::path>(argv + 1, argv + argc));
-
 #ifdef _WIN32
             InitTaskbarProgress();
 #endif
 
+#ifdef HDMAPPING_GUI_BRIDGE
+            connectOdometry();
+#endif
+            if (force_gui && argc > 1)
+                openRecording(std::vector<fs::path>(argv + 1, argv + argc));
             mainLoop(confirm_close);
+#ifdef HDMAPPING_GUI_BRIDGE
+            SetWindowState(FLAG_WINDOW_HIDDEN);
+            // Submit may be awaiting the capture reservation on this window thread.
+            while (pendingStep1)
+            {
+                pollStep1Job(true);
+                guiConnection->Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            guiConnection->Close();
+#endif
             if (pipelineThread.joinable())
                 pipelineThread.join();
 
