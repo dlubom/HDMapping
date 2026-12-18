@@ -2583,7 +2583,7 @@ void settings_gui()
         {
             ImGui::Separator();
 
-            const bool sessionsReady = project_settings.session_file_names.size() == sessions.size();
+            const bool sessionsReady = loaded_sessions && project_settings.session_file_names.size() == sessions.size();
             if (ImGui::BeginTable("Sessions", sessionsReady ? 5 : 1, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
             {
                 ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthStretch);
