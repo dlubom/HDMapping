@@ -98,8 +98,10 @@ struct LidarOdometryParams
     std::shared_ptr<RunReport> run_report; // runtime accounting, never a processing parameter
     std::shared_ptr<LoadProgress> load_progress; // optional: load_data publishes its progress here for a GUI
 
-    // Optional GUI observer, called by the producer only at safe trajectory boundaries.
-    std::function<void(const std::vector<WorkerData>&, bool)> publish_trajectory;
+    // Optional GUI observer, called by the producer only at safe trajectory boundaries: (nodes, force, first_unglued).
+    // Odometry glues only the next node onto the computed trajectory; nodes from first_unglued on still have the poses
+    // they had before odometry, and an observer that shows them glues them itself.
+    std::function<void(const std::vector<WorkerData>&, bool, size_t)> publish_trajectory;
     std::function<void(const Eigen::Vector3d&)> publish_processing_head; // completed worker, never the predicted tail
 
     // filter points

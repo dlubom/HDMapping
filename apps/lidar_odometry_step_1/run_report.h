@@ -83,6 +83,8 @@ public:
     void cachePrepared();
     void cacheRemoved(bool success, const std::string& error);
     void spillSize(std::uint64_t bytes, bool removed = false);
+    //! Time spent gluing nodes onto the computed trajectory during odometry, and how many nodes were glued.
+    void trajectoryPropagation(double wallSeconds, std::uint64_t nodeUpdates);
     void addVolume(const std::filesystem::path& path, const std::string& role);
     double stageSeconds(Stage stage, bool excludePauses = false) const;
     void setRecordingSpan(double firstTimestamp, double lastTimestamp);
@@ -126,6 +128,7 @@ private:
     nlohmann::json operations_ = nlohmann::json::array();
     std::vector<std::string> errors_;
     std::array<StageData, count> stages_;
+    nlohmann::json trajectoryPropagation_;
     std::map<std::string, Metric> memory_;
     std::vector<Volume> volumes_;
     std::map<std::string, std::pair<std::uint64_t, std::string>> cacheFiles_;

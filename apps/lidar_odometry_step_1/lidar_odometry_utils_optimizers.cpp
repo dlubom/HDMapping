@@ -2,6 +2,7 @@
 #include "lidar_odometry_utils.h"
 #include "points_global_spill.h"
 #include "run_report.h"
+#include "trajectory_propagation.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 #include <tbb/combinable.h>
@@ -2456,13 +2457,16 @@ static bool compute_step_2_impl(
     std::vector<Point3Di> points_global;
     PointsGlobalSpill spill(params); // a spill directory set: points_global lives in this call's file, removed at the end
 
+    double propagation_seconds = 0.0;
+    std::uint64_t propagation_node_updates = 0;
+
     spdlog::stopwatch stopwatch_worker;
     if (initialize_lidar_odometry(worker_data, params, ts_failure, loProgress, pause, debugMsg, lookup_stats))
     {
         if (params.publish_processing_head && !worker_data.empty() && !worker_data.front().intermediate_trajectory.empty())
             params.publish_processing_head(worker_data.front().intermediate_trajectory.front().translation());
         if (params.publish_trajectory)
-            params.publish_trajectory(worker_data, true);
+            params.publish_trajectory(worker_data, true, 1);
         for (int i = 0; i < worker_data.size(); i++)
         {
             HDMAP_ZONE_BEGIN(before_iter, "before_iterations");
@@ -2477,7 +2481,7 @@ static bool compute_step_2_impl(
             if (pause)
             {
                 if (params.publish_trajectory)
-                    params.publish_trajectory(worker_data, true);
+                    params.publish_trajectory(worker_data, true, i + 1);
                 if (params.run_report)
                     params.run_report->pause(true);
                 parked.store(true);
@@ -2541,7 +2545,7 @@ static bool compute_step_2_impl(
             }
 
             if (params.publish_trajectory)
-                params.publish_trajectory(worker_data, false);
+                params.publish_trajectory(worker_data, false, i + 1);
 
             auto tmp_worker_data = worker_data[i].intermediate_trajectory;
 
@@ -2656,29 +2660,27 @@ static bool compute_step_2_impl(
                 ts_failure = worker_data[i].intermediate_trajectory_timestamps[0].first;
                 spdlog::warn(
                     "calculations canceled for TIMESTAMP: {}", (int64_t)worker_data[i].intermediate_trajectory_timestamps[0].first);
+                // leave the nodes not reached glued onto the last one, as a continuous trajectory
+                glue_nodes(worker_data, i + 1, worker_data.size());
                 HDMAP_ZONE_END(after_iter);
                 return false;
             }
 
             HDMAP_ZONE_BEGIN(propagate_traj, "propagate_trajectory");
-            for (int j = i + 1; j < worker_data.size(); j++)
+            // Only the next node is glued onto this one: its prediction starts there. Nothing reads the nodes after it
+            // before their turn, when they are glued in the same way, so gluing all of them after every node (quadratic
+            // in the number of nodes) did work that the gluing at their turn replaces. A live preview glues them itself.
+            spdlog::stopwatch stopwatch_propagation;
+            if (i + 1 < worker_data.size())
             {
-                Eigen::Affine3d m_last = worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
-                auto tmp = worker_data[j].intermediate_trajectory;
-
-                worker_data[j].intermediate_trajectory[0] = m_last;
-
-                for (int k = 1; k < tmp.size(); k++)
-                {
-                    Eigen::Affine3d m_update = tmp[k - 1].inverse() * tmp[k];
-                    m_last = m_last * m_update;
-                    worker_data[j].intermediate_trajectory[k] = m_last;
-                }
+                glue_nodes(worker_data, i + 1, i + 2);
+                propagation_node_updates++;
             }
+            propagation_seconds += stopwatch_propagation.elapsed().count();
             HDMAP_ZONE_END(propagate_traj);
 
             if (params.publish_trajectory)
-                params.publish_trajectory(worker_data, false);
+                params.publish_trajectory(worker_data, false, std::min<size_t>(i + 2, worker_data.size()));
 
             // a chunk at rest (stationary_mode "skip_map_update") is kept out of the map and of the buffer it is rebuilt from
             if (!worker_data[i].skip_map_update)
@@ -2721,6 +2723,9 @@ static bool compute_step_2_impl(
             worker_data[i].intermediate_trajectory_motion_model = worker_data[i].intermediate_trajectory;
 
         spdlog::info("finished computation, elapsed time: {:.2f}s", stopwatch_total);
+        spdlog::info("trajectory propagation: {:.3f}s for {} node updates", propagation_seconds, propagation_node_updates);
+        if (params.run_report)
+            params.run_report->trajectoryPropagation(propagation_seconds, propagation_node_updates);
 
         params.total_length_of_calculated_trajectory = 0;
         for (int i = 1; i < worker_data.size(); i++)
