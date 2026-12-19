@@ -3,7 +3,7 @@
 [Plan R01–R13](review-plan.md) zatwierdzony 2026-12-16. Wspólna gałąź [mcp/development](https://github.com/dlubom/HDMapping/tree/mcp/development) w [drafcie #1](https://github.com/dlubom/HDMapping/pull/1).
 [Historia P00–P17](status.md) pozostaje osobno. Odbiór Claude Desktop jest odłożony.
 
-**Następny czat** — [kontynuacja R01](results/R01.md). Go 1.27.5 usunęło blokadę govulncheck. [Macierz ae308f8c](https://github.com/dlubom/HDMapping/actions/runs/50001292068) ma **6 PASS, 0 FAIL, 2 NOT RUN**. Do ponowienia wyłącznie macOS ARM64 ON/OFF po udostępnieniu runnerów. Przed rozpoczęciem R10 wymagany jest wybór wariantu po audycie R09.
+**Następny czat** — [kontynuacja R01](results/R01.md#dalszy-odbiór). [Macierz po aktualizacji z main, f18f4665](https://github.com/dlubom/HDMapping/actions/runs/50511378597) ma **7 PASS, 1 FAIL, 0 NOT RUN**. macOS ARM64 ON/OFF zaliczono na obu SHA. W [Ubuntu bundled ON](https://github.com/dlubom/HDMapping/actions/runs/50511378597/job/155858254477#step:18:1) test `processing-step2-registration` pod Valgrindem przekroczył limit 90 s. Zależny Package **NOT RUN**. Przed rozpoczęciem R10 wymagany jest wybór wariantu po audycie R09.
 
 | Karta | Zakres | Stan | Raport |
 | --- | --- | --- | --- |
