@@ -166,6 +166,7 @@ int first_session_index = -1;
 int second_session_index = -1;
 double search_radius = 0.3;
 bool loaded_sessions = false;
+bool adding_to_loaded_sessions = false;
 bool optimized = false;
 bool gizmo_all_sessions = false;
 //!< Stashed Gizmo update when ImGuizmo::IsUsing(). index is sessionId
@@ -1836,6 +1837,7 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
 
         _project_settings.row_ids.clear();
         _project_settings.session_file_names.clear();
+        adding_to_loaded_sessions = false;
 
         std::cout << "Contained sessions:\n";
 
@@ -1951,6 +1953,8 @@ void addSession()
             project_settings.session_file_names.push_back(input_file_name);
         }
 
+        if (loaded_sessions)
+            adding_to_loaded_sessions = true;
         loaded_sessions = false;
         time_stamp_offset = 0.0;
     }
@@ -2154,6 +2158,7 @@ void loadSessions()
     for (const auto& ps : project_settings.session_file_names)
         appendSession(ps);
     loaded_sessions = true;
+    adding_to_loaded_sessions = false;
 
     finishLoadingSessions();
 }
@@ -2182,6 +2187,13 @@ void removeSessions(const std::vector<bool>& marked)
             project_settings.row_ids.erase(project_settings.row_ids.begin() + idx);
         if (idx < sessions.size())
             sessions.erase(sessions.begin() + idx);
+    }
+
+    // Removing the last pending addition restores the current project without reloading unsaved poses.
+    if (adding_to_loaded_sessions && sessions.size() == project_settings.session_file_names.size())
+    {
+        loaded_sessions = !sessions.empty();
+        adding_to_loaded_sessions = false;
     }
 
     for (auto& e : edges)
