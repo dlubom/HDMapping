@@ -64,7 +64,7 @@ namespace HDMapping::Processing
                     {
                         const double component = scan.colors[i][static_cast<Eigen::Index>(channel)];
                         if (std::isfinite(component))
-                            rgb[channel] = static_cast<std::uint16_t>(std::round(std::clamp(component * 256, 0.0, 65535.0)));
+                            rgb[channel] = static_cast<std::uint16_t>(std::lround(std::clamp(component, 0.0, 1.0) * 255.0) * 256);
                     }
                 }
                 const auto intensity = i < scan.intensities.size() ? scan.intensities[i] : static_cast<unsigned short>(0);

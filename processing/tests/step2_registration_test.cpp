@@ -56,6 +56,7 @@ namespace
             ("hdmapping-step2-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         const TargetRef target{ "synthetic-session", 4 };
         Eigen::Affine3d expected = Eigen::Affine3d::Identity();
+        const Eigen::Vector3d excluded_color{ 21.0 / 255.0, 75.0 / 255.0, 1.0 };
         const json tracks{ { "tum_trajectory", json::array({ { { "timestamp", 42 }, { "qx", 0 }, { "qw", 1 } } }) } };
         SnapshotRef snapshot;
 
@@ -73,7 +74,7 @@ namespace
                 scans[0].points_local.push_back(point);
                 scans[1].points_local.push_back(expected.inverse() * point);
                 scans[2].points_local.push_back(point + Eigen::Vector3d{ 500000, 5700000, 150 });
-                scans[2].colors.emplace_back(21.125, 75.25, 255.5);
+                scans[2].colors.push_back(excluded_color);
                 for (auto& scan : scans)
                 {
                     scan.timestamps.push_back(30000000000.0 + i);
@@ -183,6 +184,6 @@ TEST_CASE("Step 2 ICP aligns a hidden moving scan and keeps the anchor and exclu
     CHECK(scans[1].timestamps.front() == 30000000000.0);
     CHECK(scans[1].intensities.front() == 15);
     CHECK((scans[2].points_local.front() - Eigen::Vector3d{ 500000, 5700000, 150 }).norm() < 0.0001);
-    CHECK(scans[2].colors.front() == Eigen::Vector3d{ 21.125, 75.25, 255.5 });
+    CHECK(scans[2].colors.front() == fixture.excluded_color);
     CHECK(std::get<SessionSnapshot>(restored).tracks == fixture.tracks);
 }
