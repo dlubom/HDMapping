@@ -60,6 +60,23 @@ endif()
 # LASzip - LAS file compression
 if (BUILD_WITH_BUNDLED_LIBLASZIP)
     add_subdirectory(${THIRDPARTY_DIRECTORY}/LASzip)
+    # Backport LASzip/LASzip@c9bfd3e so cleanup after a short header read sees null VLR pointers.
+    # Build the patched translation unit outside the submodule.
+    set(laszip_src "${THIRDPARTY_DIRECTORY}/LASzip/src")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${laszip_src}/laszip_dll.cpp")
+    file(READ "${laszip_src}/laszip_dll.cpp" laszip_dll)
+    string(REPLACE "malloc(sizeof(laszip_vlr)*laszip_dll->header.number_of_variable_length_records)"
+                   "calloc(laszip_dll->header.number_of_variable_length_records, sizeof(laszip_vlr))"
+                   patched_laszip_dll "${laszip_dll}")
+    if(patched_laszip_dll STREQUAL laszip_dll)
+        message(FATAL_ERROR "Recheck the LASzip VLR backport against the current submodule")
+    endif()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/laszip_dll.cpp" CONTENT "${patched_laszip_dll}" @ONLY)
+    get_target_property(laszip_sources ${PLATFORM_LASZIP_LIB} SOURCES)
+    list(REMOVE_ITEM laszip_sources laszip_dll.cpp)
+    set_property(TARGET ${PLATFORM_LASZIP_LIB} PROPERTY SOURCES ${laszip_sources} "${CMAKE_CURRENT_BINARY_DIR}/laszip_dll.cpp")
+    target_include_directories(${PLATFORM_LASZIP_LIB} PRIVATE "${laszip_src}")
+
     set(LASZIP_INCLUDE_DIR ${THIRDPARTY_DIRECTORY})
     set(LASZIP_LIBRARY laszip)
     message(STATUS "Using bundled LASzip")

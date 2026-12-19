@@ -98,6 +98,9 @@ function(add_core_target target_name with_gui)
 
     add_library(${target_name} STATIC ${SOURCES})
     target_compile_definitions(${target_name} PRIVATE ${DEFINES})
+    if(NOT BUILD_WITH_BUNDLED_LIBLASZIP)
+        target_compile_definitions(${target_name} PRIVATE HDMAPPING_SYSTEM_LASZIP)
+    endif()
     # core_e57 (PUBLIC) provides mandeye::e57io + pulls E57Format/Xerces-C onto
     # the final link line for consumers that call it.
     target_link_libraries(${target_name} PRIVATE core_math ${PLATFORM_LASZIP_LIB} ${PLATFORM_MISCELLANEOUS_LIBS} PROJ::proj spdlog::spdlog vqf Fusion wgs84_do_puwg92 plycpp WGS84toCartesian PUBLIC core_e57)

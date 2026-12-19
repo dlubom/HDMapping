@@ -11,6 +11,8 @@
 
 #include <laszip/laszip_api.h>
 
+#include <fstream>
+#include <memory>
 #include <spdlog/spdlog.h>
 
 bool PointCloud::load(const std::string& file_name)
@@ -91,6 +93,23 @@ bool PointCloud::load(const std::string& file_name)
 
 bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mode)
 {
+#ifdef HDMAPPING_SYSTEM_LASZIP
+    // Older system LASzip versions cannot safely clean up a partially read VLR table.
+    // All LAS versions store the little-endian offset to point data at byte 96.
+    {
+        std::ifstream file(input_file_name, std::ios::binary | std::ios::ate);
+        const std::streamoff size = file.tellg();
+        unsigned char offset[4]{};
+        file.seekg(96).read(reinterpret_cast<char*>(offset), sizeof(offset));
+        const std::uint32_t point_data_offset = offset[0] | offset[1] << 8 | offset[2] << 16 | std::uint32_t(offset[3]) << 24;
+        if (!file || size < point_data_offset)
+        {
+            spdlog::error("Cannot read the complete LAS header from '{}'", input_file_name);
+            return false;
+        }
+    }
+#endif
+
     double min_ts = std::numeric_limits<double>::max();
     double max_ts = std::numeric_limits<double>::lowest();
     int number_of_points_with_timestamp_eq_0 = 0;
@@ -105,9 +124,17 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
     laszip_BOOL is_compressed = 0;
     if (laszip_open_reader(laszip_reader, input_file_name.c_str(), &is_compressed))
     {
+        laszip_destroy(laszip_reader);
         spdlog::error(":DLL ERROR: opening laszip reader for '{}'", input_file_name);
         return false;
     }
+    auto close_reader = [](laszip_POINTER reader)
+    {
+        laszip_close_reader(reader);
+        laszip_destroy(reader);
+    };
+    const std::unique_ptr<void, decltype(close_reader)> reader_guard(laszip_reader, close_reader);
+
     laszip_header* header;
 
     if (laszip_get_header_pointer(laszip_reader, &header))
@@ -159,7 +186,6 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
         if (laszip_read_point(laszip_reader))
         {
             spdlog::error("DLL ERROR: reading point {}", p_count);
-            laszip_close_reader(laszip_reader);
             return false;
         }
 
@@ -198,10 +224,6 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
 
         p_count++;
     }
-
-    laszip_close_reader(laszip_reader);
-    // laszip_clean(laszip_reader);
-    // laszip_destroy(laszip_reader);
 
     // std::cout << std::setprecision(20);
     // std::cout << "min_ts " << min_ts << std::endl;

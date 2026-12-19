@@ -7,6 +7,8 @@ on:
     branches: [main]
   release:
     types: [published]
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,9 +25,18 @@ jobs:
     uses: ./.github/workflows/clang-format.yml
 
   build:
+    if: github.event_name != 'schedule'
     name: Build
     needs: clang-format
     uses: ./.github/workflows/build.yml
+
+  extended:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Extended
+    needs: clang-format
+    uses: ./.github/workflows/build.yml
+    with:
+      extended: true
 
   # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
   package:
@@ -36,6 +47,7 @@ jobs:
     uses: ./.github/workflows/package.yml
 
   debian-package:
+    if: github.event_name != 'schedule'
     name: Debian package
     needs: clang-format
     permissions:
@@ -43,6 +55,7 @@ jobs:
     uses: ./.github/workflows/debian-package.yml
 
   python-bindings:
+    if: github.event_name != 'schedule'
     name: Python bindings
     needs: clang-format
     uses: ./.github/workflows/python-bindings.yml
