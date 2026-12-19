@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1751,6 +1752,26 @@ bool save_results(std::vector<Session>& sessions)
 {
     std::string failed;
     const auto gt = std::ranges::find_if(sessions, &Session::is_ground_truth);
+    std::vector<fs::path> reference_files;
+    if (gt != sessions.end() && !Session::is_point_cloud_file(gt->session_file_name))
+    {
+        // A missing file falls back to one next to the session. Creating the original path
+        // would make Session::load use it instead of the fallback on the next open.
+        reference_files = { gt->point_clouds_container.poses_file_name, gt->point_clouds_container.initial_poses_file_name };
+        try
+        {
+            const auto data = nlohmann::json::parse(std::ifstream(gt->session_file_name));
+            const auto& settings = data.at("Session Settings");
+            for (const auto* key : { "poses_file_name", "initial_poses_file_name" })
+                reference_files.emplace_back(resolveStoredPath(settings.value(key, ""), gt->session_file_name));
+        } catch (const nlohmann::json::exception&)
+        {
+            pfd::message(
+                "Saving poses failed", "Cannot verify ground truth files in " + gt->session_file_name, pfd::choice::ok, pfd::icon::error);
+            return false;
+        }
+    }
+
     for (auto& session : sessions)
     {
         if (!session.is_ground_truth)
@@ -1762,15 +1783,22 @@ bool save_results(std::vector<Session>& sessions)
                 continue;
             }
             const auto& path = session.point_clouds_container.poses_file_name;
-            const auto same_file = [&path](const fs::path& reference)
+            const auto same_file = [target = fs::path(path)](const fs::path& reference)
             {
                 std::error_code ec;
-                return !reference.empty() &&
-                    (fs::path(path).lexically_normal() == reference.lexically_normal() || fs::equivalent(path, reference, ec));
+                if (target == reference || fs::equivalent(target, reference, ec))
+                    return true;
+                // Before the first save only the parent directories can be compared by identity.
+                if (!fs::equivalent(target.parent_path(), reference.parent_path(), ec))
+                    return false;
+#if defined(_WIN32) || defined(__APPLE__)
+                // Default Windows and macOS volumes ignore filename case.
+                if (!fs::exists(target, ec) && !fs::exists(reference, ec))
+                    return ImStricmp(target.filename().string().c_str(), reference.filename().string().c_str()) == 0;
+#endif
+                return target.filename() == reference.filename();
             };
-            // Session::load falls back to initial poses when the current poses file is missing or empty.
-            if (gt != sessions.end() &&
-                (same_file(gt->point_clouds_container.poses_file_name) || same_file(gt->point_clouds_container.initial_poses_file_name)))
+            if (std::ranges::any_of(reference_files, same_file))
             {
                 failed += "'" + path + "' (shared with ground truth)\n";
                 continue;
@@ -1859,6 +1887,22 @@ static void resetLoopClosureSelection()
     edge_list_scrolled_to = -1;
 }
 
+// An edge to scan N requires at least N + 1 scans in that session.
+static std::vector<size_t> requiredScanCounts(size_t session_count, const std::vector<Edge>& links)
+{
+    std::vector<size_t> counts(session_count);
+    for (const auto& e : links)
+    {
+        if (!e.is_valid)
+            continue;
+        auto& from = counts[e.index_session_from];
+        auto& to = counts[e.index_session_to];
+        from = std::max(from, static_cast<size_t>(e.index_from) + 1);
+        to = std::max(to, static_cast<size_t>(e.index_to) + 1);
+    }
+    return counts;
+}
+
 bool loadProject(const std::string& file_name, ProjectSettings& _project_settings)
 {
     std::cout << "Opening project file: '" << file_name << "'\n";
@@ -1893,6 +1937,13 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
 
         for (auto& edge_json : links)
         {
+            // Validate before narrowing JSON numbers to int.
+            for (const auto* key : { "index_from", "index_to", "index_session_from", "index_session_to" })
+            {
+                const auto& index = edge_json.at(key);
+                if (!index.is_number_integer() || index < 0 || index > std::numeric_limits<int>::max())
+                    return false;
+            }
             Edge edge;
             edge.index_from = edge_json["index_from"];
             edge.index_to = edge_json["index_to"];
@@ -1916,10 +1967,35 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
             edge.relative_pose_tb_weights.pz = edge_json["w_pz"];
             edge.index_session_from = edge_json["index_session_from"];
             edge.index_session_to = edge_json["index_session_to"];
-            if (edge.index_session_from < 0 || edge.index_session_from >= session_file_names.size() || edge.index_session_to < 0 ||
-                edge.index_session_to >= session_file_names.size())
+            if (edge.index_session_from >= session_file_names.size() || edge.index_session_to >= session_file_names.size())
                 return false;
             project_edges.push_back(edge);
+        }
+
+        // Check the scan lists before replacing the current project, without loading the points.
+        const auto required = requiredScanCounts(session_file_names.size(), project_edges);
+        for (size_t i = 0; i < required.size(); ++i)
+        {
+            if (required[i] == 0)
+                continue;
+            const auto& path = session_file_names[i];
+            size_t count = 1;
+            if (!Session::is_point_cloud_file(path))
+            {
+                std::ifstream input(path);
+                if (!input)
+                    continue; // Missing sessions can be restored and checked by loadSessions().
+                const auto session_data = nlohmann::json::parse(input);
+                const auto& scans = session_data.at("laz_file_names");
+                if (!scans.is_array())
+                    return false;
+                count = scans.size();
+            }
+            if (required[i] > count)
+            {
+                spdlog::error("Project edge refers to a missing scan in '{}'", path);
+                return false;
+            }
         }
 
         _project_settings.session_file_names = std::move(session_file_names);
@@ -2111,6 +2187,7 @@ void loadSessions()
     }
     session_drag_preview_poses.clear();
     sessions.resize(project_settings.session_file_names.size());
+    const auto required = requiredScanCounts(sessions.size(), edges);
     for (size_t i = 0; i < sessions.size(); ++i)
     {
         // Adding or retrying a session must keep the edited poses of the others.
@@ -2119,8 +2196,8 @@ void loadSessions()
 
         const auto& ps = project_settings.session_file_names[i];
         Session session;
-        if (!session.load(ps, is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset) ||
-            session.point_clouds_container.point_clouds.empty())
+        const auto& scans = session.point_clouds_container.point_clouds;
+        if (!session.load(ps, is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset) || scans.empty() || scans.size() < required[i])
         {
             // Keep the project slot so subsequent edge indices still refer to the right sessions.
             sessions[i].session_file_name = ps;
@@ -2288,6 +2365,7 @@ void removeSessions(const std::vector<bool>& marked)
 {
     HDMAPPING_ASSERT(marked.size() == project_settings.session_file_names.size());
 
+    const bool removed_reference = !project_load_pending && index_gt >= 0 && marked[index_gt];
     std::vector<int> new_index(marked.size(), -1);
     int next_index = 0;
     for (size_t i = 0; i < marked.size(); i++)
@@ -2320,6 +2398,12 @@ void removeSessions(const std::vector<bool>& marked)
 
     resetLoopClosureSelection();
     updateLoadedSessions();
+    // Restore the last remaining on-disk reference only when the selected one was removed.
+    if (removed_reference)
+    {
+        for (auto& session : sessions)
+            session.is_ground_truth = project_settings.ground_truth_files.contains(session.session_file_name);
+    }
     syncSessionSelection();
 
     session_drag_preview_poses.clear();
