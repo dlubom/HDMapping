@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <string_view>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -2642,12 +2643,14 @@ void settings_gui()
                 }
                 ImGui::TableHeadersRow();
 
+                std::map<std::string_view, int> occurrences;
                 for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
                 {
-                    ImGui::PushID(static_cast<int>(i));
+                    const auto& path = project_settings.session_file_names[i];
+                    ImGui::PushID(path.c_str());
+                    ImGui::PushID(occurrences[path]++);
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
-                    const auto& path = project_settings.session_file_names[i];
                     const float width = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
                     const auto label = sessionPathLabel(path, width);
                     const bool details = ImGui::TreeNodeEx(
@@ -2698,6 +2701,7 @@ void settings_gui()
                             std::copy_n(session.render_color, 3, pc.render_color);
                         }
                     }
+                    ImGui::PopID();
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
