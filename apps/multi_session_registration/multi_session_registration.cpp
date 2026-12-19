@@ -2703,8 +2703,14 @@ void settings_gui()
                         ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding,
                         "%s",
                         label.c_str());
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", path.c_str());
+                    if (ImGui::IsItemHovered() && ImGui::BeginTooltip())
+                    {
+                        const float wrap_width = std::min(ImGui::GetFontSize() * 45.0f, ImGui::GetMainViewport()->WorkSize.x * 0.9f);
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
+                        ImGui::TextUnformatted(path.c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::EndTooltip();
+                    }
                     if (details)
                         ImGui::TextWrapped("%s", path.c_str());
 
