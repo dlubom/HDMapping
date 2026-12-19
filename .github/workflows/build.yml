@@ -12,6 +12,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'schedule'
     name: ${{ matrix.os }}${{ matrix.mode == 'sanitizers' && ' (sanitizers)' || '' }}
     runs-on: ${{ matrix.os }}
 
@@ -25,8 +26,12 @@ jobs:
             configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
             build_args: --parallel 2
 
-          - os: ubuntu-24.04
+          - &sanitizers
+            os: ubuntu-24.04
             mode: sanitizers
+            configure_args: ""
+            build_args: ""
+            package: false
 
           # The CPack target checks the install rules; the released zip comes from deploy_mandeye.bat in package.yml.
           - os: windows-latest
@@ -40,7 +45,7 @@ jobs:
             build_args: --parallel $(sysctl -n hw.ncpu)
             package: true
 
-    steps:
+    steps: &build_steps
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -77,6 +82,7 @@ jobs:
         run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
 
       - name: LIO trajectory regression
+        id: lio
         if: matrix.mode != 'sanitizers'
         uses: ./.github/actions/lio-regression
         with:
@@ -107,16 +113,19 @@ jobs:
           done
 
       - name: Prepare the sanitizer recording
+        id: recording
         if: matrix.mode == 'sanitizers'
         uses: ./.github/actions/lio-regression/calibration-room
 
       - name: Enable Memcheck on the existing Release tests
-        if: matrix.mode == 'release'
+        id: memcheck
+        if: ${{ !cancelled() && matrix.mode == 'release' && steps.lio.outcome != 'skipped' }}
         run: |
+          test -s "$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw/lidar0000.laz"
           cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
 
       - name: Run CTest with memory checks on both LAZ readers
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && (steps.memcheck.outcome == 'success' || steps.recording.outcome == 'success') }}
         id: memory
         env:
           HDMAPPING_TEST_LAZ: ${{ runner.temp }}/lio-run/calibration-room/trial-1/hdmapping-raw/lidar0000.laz
@@ -124,8 +133,8 @@ jobs:
           test -s "$HDMAPPING_TEST_LAZ"
           ctest --test-dir build -j2 --no-tests=error --verbose
 
-      - name: Step 1 on two chunks under sanitizers or nightly Memcheck
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.memory.outcome != 'skipped' && (matrix.mode == 'sanitizers' || env.EXTENDED == 'true') }}
+      - name: Step 1 on two chunks under sanitizers or Memcheck
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.memory.outcome != 'skipped' }}
         id: short
         timeout-minutes: 30
         run: |
@@ -199,7 +208,7 @@ jobs:
       # On macOS the shared libraries built from 3rdparty/ (e.g. LASzip) stay where the binaries' rpaths point, inside
       # the build tree; package.yml checks out to the same path, so the bundle script finds them there.
       - name: Archive build output for packaging
-        if: matrix.package && github.event_name != 'schedule'
+        if: matrix.package
         shell: bash
         run: |
           files=(build/bin)
@@ -215,10 +224,21 @@ jobs:
           tar -cf build-output.tar "${files[@]}"
 
       - name: Upload build output for packaging
-        if: matrix.package && github.event_name != 'schedule'
+        if: matrix.package
         uses: actions/upload-artifact@v4
         with:
           name: build-output-${{ runner.os }}
           path: build-output.tar
           retention-days: 1
           if-no-files-found: error
+
+  # Release already runs all Memcheck scenarios on every PR and push to main.
+  nightly:
+    if: github.event_name == 'schedule'
+    name: Ubuntu extended sanitizers
+    strategy:
+      matrix:
+        include:
+          - *sanitizers
+    runs-on: ${{ matrix.os }}
+    steps: *build_steps
