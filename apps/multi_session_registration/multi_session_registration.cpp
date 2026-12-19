@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -2402,6 +2403,17 @@ static std::string sessionPathLabel(const std::string& path, float width)
     const auto separator = short_folder.find_first_of("_- ");
     if (short_folder.size() < folder.size() && separator != std::string::npos && separator < short_folder.size() / 2)
         short_folder.erase(0, separator + 1);
+
+    // Keep repeated Step 1 runs of the same recording distinguishable in compact labels.
+    constexpr std::string_view prefix = "lio_result_";
+    const auto result = parent.filename().string();
+    if (!recording.empty() && result.starts_with(prefix) && result.size() > prefix.size() &&
+        result.find_first_not_of("0123456789", prefix.size()) == std::string::npos)
+    {
+        const auto run = " #" + result.substr(prefix.size());
+        if (ImGui::CalcTextSize(short_folder.c_str()).x + ImGui::CalcTextSize(run.c_str()).x <= available)
+            short_folder += run;
+    }
     return short_folder + "..." + tail(file.filename().string(), available - ImGui::CalcTextSize(short_folder.c_str()).x);
 }
 
