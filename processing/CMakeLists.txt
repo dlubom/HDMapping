@@ -207,6 +207,10 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME processing-step2-registration COMMAND processing_step2_registration_test)
     set_tests_properties(processing-step2-registration PROPERTIES LABELS processing-step2-registration TIMEOUT 90)
+    if(CMAKE_TEST_LAUNCHER MATCHES "^([^;]*/)?valgrind(;|$)")
+        # The 16 ICP iterations exceed 90 seconds under Memcheck on the Ubuntu runner.
+        set_property(TEST processing-step2-registration PROPERTY TIMEOUT 300)
+    endif()
     list(APPEND _runtime_sources tests/step2_registration_test.cpp)
 
     add_executable(processing_constraints_test tests/constraint_operations_test.cpp tests/runtime_test_main.cpp)
