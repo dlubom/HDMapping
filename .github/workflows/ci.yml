@@ -25,13 +25,21 @@ jobs:
     uses: ./.github/workflows/clang-format.yml
 
   build:
+    if: github.event_name != 'schedule'
     name: Build
     needs: clang-format
     uses: ./.github/workflows/build.yml
 
+  extended:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Extended
+    needs: clang-format
+    uses: ./.github/workflows/build.yml
+    with:
+      extended: true
+
   # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
   package:
-    if: github.event_name != 'schedule'
     name: Package
     needs: build
     permissions:

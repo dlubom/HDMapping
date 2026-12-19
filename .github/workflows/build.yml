@@ -2,6 +2,10 @@ name: Build
 
 on:
   workflow_call:
+    inputs:
+      extended:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,7 +15,7 @@ env:
 
 jobs:
   build:
-    if: github.event_name != 'schedule'
+    if: ${{ !inputs.extended }}
     name: ${{ matrix.os }}${{ matrix.mode == 'sanitizers' && ' (sanitizers)' || '' }}
     runs-on: ${{ matrix.os }}
 
@@ -179,7 +183,9 @@ jobs:
           # Each scan in the MRP file has a name and a 4x4 pose matrix after the file count.
           awk 'BEGIN {OFMT="%.17g"} NR % 5 == 3 {$4 += 10} 1' sessions/first/session_poses.mrp > sessions/second/session_poses.mrp
           step3_session_test "$RUNNER_TEMP"/sessions/{first,second}/session.mjs
-          awk 'NF != 8 || tolower($0) ~ /nan|inf/ {exit 1}' tum/{first,second}_trajectory_tum.txt
+          for trajectory in tum/{first,second}_trajectory_tum.txt; do
+            awk 'NF != 8 || tolower($0) ~ /nan|inf/ {exit 1} END {if (NR != 1980) exit 1}' "$trajectory"
+          done
           python3 "$GITHUB_WORKSPACE/scripts/lio_ate.py" tum/{first,second}_trajectory_tum.txt
 
       - name: Verify IMU samples in session MCAP, raw MCAP and ROS 1 bag
@@ -204,8 +210,9 @@ jobs:
           laz_to_pcd short/lidar0000.laz scan.pcd
           pcd_to_laz scan.pcd restored.laz
           laz_to_pcd restored.laz restored.pcd
-          count=$(grep -am1 '^POINTS [1-9]' scan.pcd)
-          grep -am1 -xF "$count" restored.pcd
+          for scan in scan.pcd restored.pcd; do
+            grep -am1 -xF 'POINTS 2002656' "$scan"
+          done
 
       # package.yml makes the Windows zip and the macOS DMG from these files instead of building again.
       # tar keeps the executable bits and symlinks that upload-artifact drops.
@@ -238,8 +245,8 @@ jobs:
           if-no-files-found: error
 
   nightly:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: Ubuntu extended ${{ matrix.mode }}
+    if: inputs.extended
+    name: Ubuntu ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
