@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 
 #include <imgui.h>
@@ -171,6 +172,7 @@ bool gizmo_all_sessions = false;
 std::map<size_t, std::vector<Eigen::Affine3d>> session_drag_preview_poses;
 bool is_ndt_gui = false;
 bool is_instrument_offset_gui = false;
+bool instrument_offset_stale = false;
 bool is_loop_closure_gui = false;
 bool prev_is_loop_closure_gui = false;
 bool remove_gui = false;
@@ -192,6 +194,7 @@ double time_stamp_offset = 0.0;
 struct ProjectSettings
 {
     std::vector<std::string> session_file_names;
+    std::set<std::string> ground_truth_files;
 };
 
 // Project file opened or last saved; empty until then (Save project falls back to Save project as).
@@ -334,6 +337,7 @@ void ndt_gui()
             if (index_gt > 0)
                 std::swap(sessions.front(), sessions[index_gt]);
             ndt.optimize(sessions, false, compute_mean_and_cov_for_bucket);
+            instrument_offset_stale = true;
             if (index_gt > 0)
                 std::swap(sessions.front(), sessions[index_gt]);
         }
@@ -483,6 +487,9 @@ void ndt_gui()
 //! lidar session) on the same rig, fitted from their paths (instrument_offset::estimate).
 void instrument_offset_gui()
 {
+    if (!loaded_sessions)
+        return;
+
     static int reference_index = 0;
     static int instrument_index = 1;
     static double time_shift_s = 0.0;
@@ -512,8 +519,11 @@ void instrument_offset_gui()
         if (ImGui::BeginCombo(label, n > 0 ? session_label(index).c_str() : ""))
         {
             for (int i = 0; i < n; i++)
-                if (ImGui::Selectable(session_label(i).c_str(), i == index))
+                if (ImGui::Selectable(session_label(i).c_str(), i == index) && i != index)
+                {
                     index = i;
+                    instrument_offset_stale = true;
+                }
             ImGui::EndCombo();
         }
     };
@@ -525,6 +535,13 @@ void instrument_offset_gui()
     ImGui::Checkbox("Estimate time shift", &options.estimate_time_shift);
     ImGui::Checkbox("Estimate frame (sessions not registered)", &options.estimate_frame);
     ImGui::Checkbox("Estimate scale of the instrument path", &options.estimate_scale);
+
+    if (instrument_offset_stale)
+    {
+        result.valid = false;
+        status.clear();
+        instrument_offset_stale = false;
+    }
 
     ImGui::BeginDisabled(n < 2 || reference_index == instrument_index);
     if (ImGui::Button("Compute"))
@@ -934,6 +951,7 @@ void loop_closure_gui()
 
         if (ImGui::Button("Optimize GRAPH"))
         {
+            instrument_offset_stale = true;
             for (int i = 0; i < 100; i++)
             {
                 std::cout << "Iteration [" << i + 1 << "] of: " << 100 << std::endl;
@@ -1700,6 +1718,7 @@ void update_timestamp_offset()
 
 bool revert(std::vector<Session>& sessions)
 {
+    instrument_offset_stale = true;
     for (auto& session : sessions)
     {
         for (auto& pc : session.point_clouds_container.point_clouds)
@@ -1710,6 +1729,7 @@ bool revert(std::vector<Session>& sessions)
 
 bool revert_to_initial(std::vector<Session>& sessions)
 {
+    instrument_offset_stale = true;
     for (auto& session : sessions)
     {
         for (auto& pc : session.point_clouds_container.point_clouds)
@@ -1721,6 +1741,7 @@ bool revert_to_initial(std::vector<Session>& sessions)
 bool save_results(std::vector<Session>& sessions)
 {
     std::string failed;
+    const auto gt = std::ranges::find_if(sessions, &Session::is_ground_truth);
     for (auto& session : sessions)
     {
         if (!session.is_ground_truth)
@@ -1731,9 +1752,23 @@ bool save_results(std::vector<Session>& sessions)
                 std::cout << "not saving poses of point cloud session: " << session.session_file_name << std::endl;
                 continue;
             }
-            std::cout << "saving result to: " << session.point_clouds_container.poses_file_name << std::endl;
-            if (!session.point_clouds_container.save_poses(fs::path(session.point_clouds_container.poses_file_name).string(), false))
-                failed += "'" + session.point_clouds_container.poses_file_name + "'\n";
+            const auto& path = session.point_clouds_container.poses_file_name;
+            const auto same_file = [&path](const fs::path& reference)
+            {
+                std::error_code ec;
+                return !reference.empty() &&
+                    (fs::path(path).lexically_normal() == reference.lexically_normal() || fs::equivalent(path, reference, ec));
+            };
+            // Session::load falls back to initial poses when the current poses file is missing or empty.
+            if (gt != sessions.end() &&
+                (same_file(gt->point_clouds_container.poses_file_name) || same_file(gt->point_clouds_container.initial_poses_file_name)))
+            {
+                failed += "'" + path + "' (shared with ground truth)\n";
+                continue;
+            }
+            std::cout << "saving result to: " << path << std::endl;
+            if (!session.point_clouds_container.save_poses(path, false))
+                failed += "'" + path + "'\n";
         }
     }
 
@@ -1827,26 +1862,27 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
         nlohmann::json data = nlohmann::json::parse(fs);
         fs.close();
 
-        loaded_sessions = false;
-        project_load_pending = true;
-        gizmo_all_sessions = false;
-        resetLoopClosureSelection();
-        _project_settings.session_file_names.clear();
+        // Keep the current project and its unsaved poses until every entry has been decoded.
+        std::vector<std::string> session_file_names;
+        std::vector<Edge> project_edges;
 
         std::cout << "Contained sessions:\n";
 
-        for (const auto& fn_json : data["session_file_names"])
+        const auto& names = data.at("session_file_names");
+        auto& links = data["loop_closure_edges"];
+        if ((!names.is_array() && !names.is_null()) || (!links.is_array() && !links.is_null()))
+            return false;
+        for (const auto& fn_json : names)
         {
-            const std::string fn = resolveProjectPath(fn_json["session_file_name"].get<std::string>(), file_name);
-            _project_settings.session_file_names.push_back(fn);
+            const std::string fn = resolveProjectPath(fn_json.at("session_file_name").get<std::string>(), file_name);
+            session_file_names.push_back(fn);
             std::cout << "'" << fn << "'";
             if (!fs::exists(fn))
                 std::cout << "  (WARNING: session file does not exist! Please manually adapt path)";
             std::cout << "\n";
         }
 
-        edges.clear();
-        for (const auto& edge_json : data["loop_closure_edges"])
+        for (auto& edge_json : links)
         {
             Edge edge;
             edge.index_from = edge_json["index_from"];
@@ -1871,9 +1907,19 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
             edge.relative_pose_tb_weights.pz = edge_json["w_pz"];
             edge.index_session_from = edge_json["index_session_from"];
             edge.index_session_to = edge_json["index_session_to"];
-            edges.push_back(edge);
+            if (edge.index_session_from < 0 || edge.index_session_from >= session_file_names.size() || edge.index_session_to < 0 ||
+                edge.index_session_to >= session_file_names.size())
+                return false;
+            project_edges.push_back(edge);
         }
 
+        _project_settings.session_file_names = std::move(session_file_names);
+        _project_settings.ground_truth_files.clear();
+        edges = std::move(project_edges);
+        loaded_sessions = false;
+        project_load_pending = true;
+        gizmo_all_sessions = false;
+        resetLoopClosureSelection();
         std::cout << "Found " << edges.size() << "edges\nOpening done\n";
     } catch (std::exception& e)
     {
@@ -2072,6 +2118,10 @@ void loadSessions()
             continue;
         }
 
+        if (session.is_ground_truth)
+            project_settings.ground_truth_files.insert(ps);
+        else
+            project_settings.ground_truth_files.erase(ps);
         applyIntersectionSettings(session.point_clouds_container);
         for (auto& pc : session.point_clouds_container.point_clouds)
             pc.point_size = point_size;
@@ -2083,6 +2133,7 @@ void loadSessions()
 
 static void updateLoadedSessions()
 {
+    instrument_offset_stale = true;
     // Removing a pending addition can restore the loaded project without discarding edited poses.
     loaded_sessions = !project_load_pending && !sessions.empty() &&
         std::ranges::equal(
@@ -2149,12 +2200,17 @@ void finishLoadingSessions()
     updateLoadedSessions();
     // reorder: ground truth sessions first. The order is decided before any session is moved, and each session is
     // moved, not copied, so the points of all sessions are not held twice.
+    // Keep the order of all files marked as ground truth on disk, even after the radio button selected just one.
+    const auto ground_truth_first = [](const Session& s)
+    {
+        return loaded_sessions && (s.is_ground_truth || project_settings.ground_truth_files.contains(s.session_file_name));
+    };
     std::vector<size_t> order;
     for (size_t i = 0; i < sessions.size(); i++)
-        if (loaded_sessions && sessions[i].is_ground_truth)
+        if (ground_truth_first(sessions[i]))
             order.push_back(i);
     for (size_t i = 0; i < sessions.size(); i++)
-        if (!loaded_sessions || !sessions[i].is_ground_truth)
+        if (!ground_truth_first(sessions[i]))
             order.push_back(i);
 
     std::vector<Session> sessions_reorder;
@@ -2440,6 +2496,7 @@ void settings_gui()
         if (ImGui::Button("Set to origin"))
         {
             Eigen::Affine3d m_gt = Eigen::Affine3d::Identity();
+            bool have_reference = index_gt < 0;
             if (!sessions.empty())
             {
                 const auto& reference = sessions[index_gt >= 0 ? index_gt : 0].point_clouds_container.point_clouds;
@@ -2467,12 +2524,16 @@ void settings_gui()
                 {
                     m_gt = reference[index_point_clouds].m_pose *
                         reference[index_point_clouds].local_trajectory[index_local_trajectory].m_pose;
+                    have_reference = true;
                 }
             }
 
+            if (!have_reference)
+                pfd::message("Set to origin", "No ground truth sample after the selected timestamp.", pfd::choice::ok, pfd::icon::warning);
+
             for (auto& session : sessions)
             {
-                if (session.is_ground_truth)
+                if (!have_reference || session.is_ground_truth)
                     continue;
 
                 int index_point_clouds = -1;
@@ -2497,6 +2558,7 @@ void settings_gui()
 
                 if (index_point_clouds != -1 && index_local_trajectory != -1)
                 {
+                    instrument_offset_stale = true;
                     auto m1 = session.point_clouds_container.point_clouds[index_point_clouds].m_pose;
                     auto m2 =
                         session.point_clouds_container.point_clouds[index_point_clouds].local_trajectory[index_local_trajectory].m_pose;
@@ -2786,6 +2848,7 @@ void settings_gui()
 
                     if (ImGui::Button(bn.c_str()))
                     {
+                        instrument_offset_stale = true;
                         for (int i = 0; i < nr_iter; i++)
                         {
                             std::cout << "Iteration [" << i + 1 << "] of: " << nr_iter << std::endl;
@@ -3313,6 +3376,7 @@ void display()
         // sees a pose change and rebuilds that session's GPU buffers.
         auto commit_session_poses = [](size_t i, const std::vector<Eigen::Affine3d>& candidate_poses)
         {
+            instrument_offset_stale = true;
             for (size_t j = 0; j < candidate_poses.size(); j++)
             {
                 auto& pc = sessions[i].point_clouds_container.point_clouds[j];
@@ -3500,17 +3564,19 @@ void display()
     if (point_size != point_size_before_keys)
         applyPointSizeToSessions();
 
-    if (IsFileDropped())
+    // Removal checkboxes refer to the current session order.
+    const bool removing_sessions = ImGui::IsPopupOpen("Remove session(s)");
+    if (IsFileDropped() && !removing_sessions)
         loadDroppedFiles();
 
     // No synthetic key/modifier release after handling a shortcut here:
     // rlImGui only forwards modifier edges, so a faked Ctrl release is never
     // undone while Ctrl stays held, and the next key press falls through to
     // the plain-key view shortcuts (e.g. Ctrl+R, R -> camera "Right" preset).
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false) && !removing_sessions)
         addSession();
 
-    if (!project_settings.session_file_names.empty() && !loaded_sessions &&
+    if (!project_settings.session_file_names.empty() && !loaded_sessions && !removing_sessions &&
         ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_L))
         loadSessions();
 
@@ -3537,7 +3603,7 @@ void display()
             setNewRotationCenter(Eigen::Map<const Eigen::Matrix4f>(m_gizmo).block<3, 1>(0, 3).cast<double>());
     }
 
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && !removing_sessions)
         openProject();
 
     if (project_settings.session_file_names.size() > 0)
@@ -4175,7 +4241,8 @@ void display()
                 ImGui::EndTooltip();
             }
 
-            ImGui::MenuItem("Instrument offset", nullptr, &is_instrument_offset_gui, !is_loop_closure_gui && (sessions.size() >= 2));
+            const bool can_estimate_offset = loaded_sessions && !is_loop_closure_gui && sessions.size() >= 2;
+            ImGui::MenuItem("Instrument offset", nullptr, &is_instrument_offset_gui, can_estimate_offset);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip(
                     "Fixed pose of one instrument (e.g. camera session) relative to another (e.g. lidar session)\n"
@@ -4409,7 +4476,7 @@ void display()
     if (is_instrument_offset_gui)
         instrument_offset_gui();
 
-    if (!prev_is_loop_closure_gui && is_loop_closure_gui)
+    if (is_loop_closure_gui && (!prev_is_loop_closure_gui || pending_edge_edit != -1))
     {
         spdlog::debug("Open loop open gui");
         on_loop_closure_gui_open();
