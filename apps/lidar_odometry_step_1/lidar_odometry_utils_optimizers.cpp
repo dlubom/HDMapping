@@ -718,6 +718,7 @@ struct TaitBryanPoseWithTrig
 // Helper to process indoor bucket contribution
 static void add_indoor_hessian_contribution(
     const NDT::Bucket& indoor_bucket,
+    int nv_bin,
     const Eigen::Vector3d& point_source,
     const TaitBryanPoseWithTrig& pose_trig,
     const Eigen::Vector3d& viewport,
@@ -821,33 +822,15 @@ static void add_indoor_hessian_contribution(
         AtPB *= w;
     }
 
-    /////
-    if (ablation_study_use_anisotropic_weighting)
+    if (ablation_study_use_anisotropic_weighting && nv_bin >= 0)
     {
-        double x = indoor_bucket.normal_vector.x();
-        double y = indoor_bucket.normal_vector.y();
-        double z = indoor_bucket.normal_vector.z();
-
-        if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
+        const double count = table_buckets_nv[nv_bin];
+        if (count > 0.0)
         {
-            int index_bucket_indoor = normal_vector_bucket_index(x, y, z);
-
-            double w1 = table_buckets_nv[index_bucket_indoor];
-            // std::cout << "w1: " << w1 << std::endl;
-            if (w1 > 0.0)
-            {
-                AtPA /= w1;
-                AtPB /= w1;
-            }
-            // std::cout <<"!";
+            AtPA /= count;
+            AtPB /= count;
         }
     }
-
-    // int index_bucket_indoor = (indoor_bucket.normal_vector.x() + 1.0) * 0.5 * 255.0;
-
-    // indoor_bucket.number_of_hits
-    // indoor_bucket.numb
-    /////
 
     out_AtPA += AtPA;
     out_AtPB += AtPB;
@@ -856,6 +839,7 @@ static void add_indoor_hessian_contribution(
 // Helper to process outdoor bucket contribution
 static void add_outdoor_hessian_contribution(
     const NDT::Bucket& outdoor_bucket,
+    int nv_bin,
     const Eigen::Vector3d& point_source,
     const TaitBryanPoseWithTrig& pose_trig,
     const Eigen::Vector3d& viewport,
@@ -951,24 +935,13 @@ static void add_outdoor_hessian_contribution(
         AtPB *= planarity;
     }
 
-    if (ablation_study_use_anisotropic_weighting)
+    if (ablation_study_use_anisotropic_weighting && nv_bin >= 0)
     {
-        double x = outdoor_bucket.normal_vector.x();
-        double y = outdoor_bucket.normal_vector.y();
-        double z = outdoor_bucket.normal_vector.z();
-
-        if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
+        const double count = table_buckets_nv_outdoor[nv_bin];
+        if (count > 0.0)
         {
-            int index_bucket_outdoor = normal_vector_bucket_index(x, y, z);
-
-            double w1 = table_buckets_nv_outdoor[index_bucket_outdoor];
-            // std::cout << "w1: " << w1 << std::endl;
-            if (w1 > 0.0)
-            {
-                AtPA /= w1;
-                AtPB /= w1;
-            }
-            // std::cout <<"!";
+            AtPA /= count;
+            AtPB /= count;
         }
     }
 
@@ -1009,6 +982,7 @@ static void compute_hessian(
         {
             add_indoor_hessian_contribution(
                 *indoor,
+                buckets.nv_bin_indoor,
                 point_source,
                 pose_trig,
                 viewport,
@@ -1045,6 +1019,7 @@ static void compute_hessian(
         {
             add_outdoor_hessian_contribution(
                 *outdoor,
+                buckets.nv_bin_outdoor,
                 point_source,
                 pose_trig,
                 viewport,
