@@ -192,6 +192,15 @@ double time_stamp_offset = 0.0;
 struct ProjectSettings
 {
     std::vector<std::string> session_file_names;
+    // ImGui IDs follow individual entries, including duplicate paths, through reordering.
+    std::vector<int> row_ids;
+    int next_row_id = 0;
+
+    void ensureRowIds()
+    {
+        while (row_ids.size() < session_file_names.size())
+            row_ids.push_back(next_row_id++);
+    }
 };
 
 // Project file opened or last saved; empty until then (Save project falls back to Save project as).
@@ -1824,6 +1833,7 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
         nlohmann::json data = nlohmann::json::parse(fs);
         fs.close();
 
+        _project_settings.row_ids.clear();
         _project_settings.session_file_names.clear();
 
         std::cout << "Contained sessions:\n";
@@ -2078,15 +2088,19 @@ void finishLoadingSessions()
     std::vector<Session> sessions_reorder;
     sessions_reorder.reserve(sessions.size());
     std::vector<std::string> session_file_names_reordered;
+    project_settings.ensureRowIds();
+    std::vector<int> row_ids;
     std::map<int, int> map_reorder;
     for (size_t new_index = 0; new_index < order.size(); new_index++)
     {
         sessions_reorder.push_back(std::move(sessions[order[new_index]]));
         session_file_names_reordered.push_back(project_settings.session_file_names[order[new_index]]);
+        row_ids.push_back(project_settings.row_ids[order[new_index]]);
         map_reorder[static_cast<int>(order[new_index])] = static_cast<int>(new_index);
     }
     sessions = std::move(sessions_reorder);
     project_settings.session_file_names = session_file_names_reordered;
+    project_settings.row_ids = std::move(row_ids);
 
     for (auto& e : edges)
     {
@@ -2163,6 +2177,8 @@ void removeSessions(const std::vector<bool>& marked)
 
         std::cout << "Removing session: " << project_settings.session_file_names[idx] << std::endl;
         project_settings.session_file_names.erase(project_settings.session_file_names.begin() + idx);
+        if (idx < project_settings.row_ids.size())
+            project_settings.row_ids.erase(project_settings.row_ids.begin() + idx);
         if (idx < sessions.size())
             sessions.erase(sessions.begin() + idx);
     }
@@ -2340,6 +2356,40 @@ void icp_all_edges(std::vector<Session>& sessions, std::vector<Edge>& edges, flo
         if (icp.compute(source, target, sr, number_of_iterations, m_pose))
             edges[index_active_edge].relative_pose_tb = pose_tait_bryan_from_affine_matrix(m_pose);
     }
+}
+
+// Recording numbers often sit at the end of the folder name, e.g. Recording_0394/lio_result_0/session.mjs.
+static std::string sessionPathLabel(const std::string& path, float width)
+{
+    const auto label = truncPath(path);
+    if (ImGui::CalcTextSize(label.c_str()).x <= width)
+        return label;
+
+    const auto tail = [](const std::string& text, float budget)
+    {
+        const char* begin = text.c_str();
+        const char* suffix = begin + text.size();
+        while (suffix > begin)
+        {
+            const char* prev = ImTextFindPreviousUtf8Codepoint(begin, suffix);
+            budget -= ImGui::CalcTextSize(prev, suffix).x;
+            if (budget <= 0.0f)
+                break;
+            suffix = prev;
+        }
+        return std::string(suffix);
+    };
+
+    const fs::path file(path);
+    const auto parent = file.parent_path();
+    const auto recording = parent.parent_path().filename();
+    const auto folder = (recording.empty() ? parent.filename() : recording).string();
+    const float available = width - ImGui::CalcTextSize("...").x;
+    auto short_folder = tail(folder, available / 3);
+    const auto separator = short_folder.find_first_of("_- ");
+    if (short_folder.size() < folder.size() && separator != std::string::npos && separator < short_folder.size() / 2)
+        short_folder.erase(0, separator + 1);
+    return short_folder + "..." + tail(file.filename().string(), available - ImGui::CalcTextSize(short_folder.c_str()).x);
 }
 
 void settings_gui()
@@ -2589,84 +2639,88 @@ void settings_gui()
         {
             ImGui::Separator();
 
-            ImGui::Text("Sessions:");
-
-            for (size_t i = 0; i < project_settings.session_file_names.size(); i++)
+            const bool sessions_ready = loaded_sessions && sessions.size() == project_settings.session_file_names.size();
+            if (ImGui::BeginTable("Sessions", sessions_ready ? 5 : 1, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
             {
-                ImGui::Text(truncPath(project_settings.session_file_names[i]).c_str());
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(project_settings.session_file_names[i].c_str());
-
-                if (project_settings.session_file_names.size() == sessions.size())
+                ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthStretch);
+                if (sessions_ready)
                 {
-                    ImGui::BeginDisabled(is_loop_closure_gui);
+                    ImGui::TableSetupColumn("Visible", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Ground truth", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Gizmo", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("Color", ImGuiTableColumnFlags_WidthFixed);
+                }
+                ImGui::TableHeadersRow();
+
+                project_settings.ensureRowIds();
+                for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
+                {
+                    const auto& path = project_settings.session_file_names[i];
+                    ImGui::PushID(project_settings.row_ids[i]);
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    const float width = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
+                    const auto label = sessionPathLabel(path, width);
+                    const bool details = ImGui::TreeNodeEx(
+                        "details",
+                        ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding,
+                        "%s",
+                        label.c_str());
+                    if (ImGui::IsItemHovered() && ImGui::BeginTooltip())
                     {
-                        ImGui::SameLine();
-                        ImGui::Checkbox(("Visible##" + std::to_string(i)).c_str(), &sessions[i].visible);
+                        const float wrap_width = std::min(ImGui::GetFontSize() * 45.0f, ImGui::GetMainViewport()->WorkSize.x * 0.9f);
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
+                        ImGui::TextUnformatted(path.c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::EndTooltip();
                     }
-                    ImGui::EndDisabled();
+                    if (details)
+                        ImGui::TextWrapped("%s", path.c_str());
 
-                    ImGui::SameLine();
-                    if (ImGui::RadioButton(("Ground truth##" + std::to_string(i)).c_str(), &index_gt, i))
-                        if (old_index_gt == i)
-                            index_gt = -1; // unselect
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Select session as unmovable reference");
-
-                    ImGui::BeginDisabled(!sessions[i].visible);
+                    if (sessions_ready)
                     {
-                        ImGui::BeginDisabled(sessions[i].is_ground_truth || is_loop_closure_gui);
-                        {
-                            ImGui::SameLine();
-                            if (ImGui::RadioButton(("Gizmo##" + std::to_string(i)).c_str(), &index_gizmo, i))
-                                if (old_index_gizmo == i)
-                                    index_gizmo = -1; // unselect
-                        }
+                        auto& session = sessions[i];
+                        auto& clouds = session.point_clouds_container.point_clouds;
+                        if (details && !clouds.empty() && !clouds.front().local_trajectory.empty() &&
+                            !clouds.back().local_trajectory.empty())
+                            ImGui::TextWrapped(
+                                "Timestamp range: <%.0f, %.0f>",
+                                clouds.front().local_trajectory.front().timestamps.first,
+                                clouds.back().local_trajectory.back().timestamps.first);
+
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::BeginDisabled(is_loop_closure_gui);
+                        ImGui::Checkbox("##visible", &session.visible);
                         ImGui::EndDisabled();
 
-                        ImGui::SameLine();
-                        ImGui::ColorEdit3(
-                            ("Color##" + std::to_string(i)).c_str(), (float*)&sessions[i].render_color, ImGuiColorEditFlags_NoInputs);
-                        for (auto& pc : sessions[i].point_clouds_container.point_clouds)
+                        ImGui::TableSetColumnIndex(2);
+                        if (ImGui::RadioButton("##groundTruth", &index_gt, static_cast<int>(i)) && old_index_gt == i)
+                            index_gt = -1;
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Select session as unmovable reference");
+
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::BeginDisabled(!session.visible || session.is_ground_truth || is_loop_closure_gui);
+                        if (ImGui::RadioButton("##gizmo", &index_gizmo, static_cast<int>(i)) && old_index_gizmo == i)
+                            index_gizmo = -1;
+                        ImGui::EndDisabled();
+
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::BeginDisabled(!session.visible);
+                        ImGui::ColorEdit3("##color", session.render_color, ImGuiColorEditFlags_NoInputs);
+                        ImGui::EndDisabled();
+                        for (auto& pc : clouds)
                         {
-                            pc.traj_color[0] = sessions[i].render_color[0];
-                            pc.traj_color[1] = sessions[i].render_color[1];
-                            pc.traj_color[2] = sessions[i].render_color[2];
-                            pc.render_color[0] = sessions[i].render_color[0];
-                            pc.render_color[1] = sessions[i].render_color[1];
-                            pc.render_color[2] = sessions[i].render_color[2];
+                            std::copy_n(session.render_color, 3, pc.traj_color);
+                            std::copy_n(session.render_color, 3, pc.render_color);
                         }
                     }
-                    ImGui::EndDisabled();
-
-                    //
-                    if (sessions[i].point_clouds_container.point_clouds.size() > 0)
-                    {
-                        if (sessions[i].point_clouds_container.point_clouds[0].local_trajectory.size() > 0)
-                        {
-                            if (sessions[i]
-                                    .point_clouds_container.point_clouds[sessions[i].point_clouds_container.point_clouds.size() - 1]
-                                    .local_trajectory.size() > 0)
-                            {
-                                ImGui::SameLine();
-
-                                int index_last = sessions[i].point_clouds_container.point_clouds.size() - 1;
-                                int index_last2 = sessions[i].point_clouds_container.point_clouds[index_last].local_trajectory.size() - 1;
-
-                                ImGui::Text(
-                                    "Timestamp range: <%.0f, %.0f>",
-                                    sessions[i].point_clouds_container.point_clouds[0].local_trajectory[0].timestamps.first,
-                                    sessions[i]
-                                        .point_clouds_container.point_clouds[index_last]
-                                        .local_trajectory[index_last2]
-                                        .timestamps.first);
-                            }
-                        }
-                    }
+                    ImGui::PopID();
                 }
+                ImGui::EndTable();
             }
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (sessions_ready)
             {
                 if ((old_index_gt != index_gt) || (old_index_gizmo != index_gizmo))
                 {
@@ -2715,12 +2769,12 @@ void settings_gui()
 
             ImGui::NewLine();
 
-            if (project_settings.session_file_names.size() == sessions.size())
+            if (sessions_ready)
             {
                 if (!is_loop_closure_gui)
                 {
                     static int nr_iter = 100;
-                    ImGui::SetNextItemWidth(ImGuiNumberWidth);
+                    ImGui::PushItemWidth(ImGuiNumberWidth);
                     ImGui::InputInt("Number of iterations", &nr_iter);
                     if (nr_iter < 1)
                         nr_iter = 1;
@@ -2771,6 +2825,7 @@ void settings_gui()
                     }
                     ImGui::SameLine();
                     ImGui::InputDouble("search_radius", &search_radius);
+                    ImGui::PopItemWidth();
                     if (search_radius < 0.01)
                         search_radius = 0.01;
                 }
