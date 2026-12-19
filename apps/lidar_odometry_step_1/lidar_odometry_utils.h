@@ -485,6 +485,12 @@ std::vector<NodeRange> plan_nodes(
     double min_duration_s,
     bool merge);
 
+//! End of the time window whose points go to a node: the first pose after the node, so that consecutive nodes leave no
+//! points between them. Where there is no pose after the node, or it comes more than max_gap_s after the node's last
+//! pose (a gap in the IMU data), the window ends at the node's last pose.
+//! @param pose_times - pose timestamps [s], ascending
+double node_points_end_time(const std::vector<double>& pose_times, const NodeRange& node, double max_gap_s);
+
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 
 fs::path get_next_result_path(const std::string& working_directory);
@@ -731,5 +737,7 @@ namespace MLvxCalib
     int GetImuIdToUse(const std::unordered_map<int, std::string>& idToSn, const std::string& snToUse);
 } // namespace MLvxCalib
 
-void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params);
-void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params);
+//! One consistency iteration; false with @p error set when a node cache file cannot be read (trajectory not changed).
+bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);
+//! As Consistency, with multiple Gaussians per bucket.
+bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);
