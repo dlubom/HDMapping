@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -195,7 +196,15 @@ double time_stamp_offset = 0.0;
 struct ProjectSettings
 {
     std::vector<std::string> session_file_names;
-    std::set<std::string> ground_truth_files;
+    // Keep imported references in project order. Only explicit deselection releases their pose files.
+    std::map<std::string, bool> ground_truth_files;
+    bool manual_ground_truth = false;
+
+    bool protects(const Session& session) const
+    {
+        const auto it = ground_truth_files.find(session.session_file_name);
+        return session.is_ground_truth || (it != ground_truth_files.end() && it->second);
+    }
 };
 
 // Project file opened or last saved; empty until then (Save project falls back to Save project as).
@@ -1741,64 +1750,85 @@ bool revert_to_initial(std::vector<Session>& sessions)
 
 bool save_results(std::vector<Session>& sessions)
 {
-    std::string failed;
-    const auto gt = std::ranges::find_if(sessions, &Session::is_ground_truth);
+    std::string skipped;
     std::vector<fs::path> reference_files;
-    if (gt != sessions.end() && !Session::is_point_cloud_file(gt->session_file_name))
+    for (const auto& gt : sessions)
     {
+        if (!project_settings.protects(gt) || Session::is_point_cloud_file(gt.session_file_name))
+            continue;
+        if (!gt.is_ground_truth)
+            skipped += gt.session_file_name + "\n";
+
         // A missing file falls back to one next to the session. Creating the original path
         // would make Session::load use it instead of the fallback on the next open.
-        reference_files = { gt->point_clouds_container.poses_file_name, gt->point_clouds_container.initial_poses_file_name };
+        reference_files.emplace_back(gt.point_clouds_container.poses_file_name);
+        reference_files.emplace_back(gt.point_clouds_container.initial_poses_file_name);
         try
         {
-            const auto data = nlohmann::json::parse(std::ifstream(gt->session_file_name));
+            const auto data = nlohmann::json::parse(std::ifstream(gt.session_file_name));
             const auto& settings = data.at("Session Settings");
             for (const auto* key : { "poses_file_name", "initial_poses_file_name" })
-                reference_files.emplace_back(resolveStoredPath(settings.value(key, ""), gt->session_file_name));
+                reference_files.emplace_back(resolveStoredPath(settings.value(key, ""), gt.session_file_name));
         } catch (const nlohmann::json::exception&)
         {
             pfd::message(
-                "Saving poses failed", "Cannot verify ground truth files in " + gt->session_file_name, pfd::choice::ok, pfd::icon::error);
+                "Saving poses failed", "Cannot verify ground truth files in " + gt.session_file_name, pfd::choice::ok, pfd::icon::error);
             return false;
         }
     }
 
+    std::string failed;
     for (auto& session : sessions)
     {
-        if (!session.is_ground_truth)
+        if (project_settings.protects(session))
+            continue;
+        // Sessions loaded from a single point cloud live in memory only and have no poses file
+        if (Session::is_point_cloud_file(session.session_file_name))
         {
-            // Sessions loaded from a single point cloud live in memory only and have no poses file
-            if (Session::is_point_cloud_file(session.session_file_name))
-            {
-                std::cout << "not saving poses of point cloud session: " << session.session_file_name << std::endl;
-                continue;
-            }
-            const auto& path = session.point_clouds_container.poses_file_name;
-            const auto same_file = [target = fs::path(path)](const fs::path& reference)
-            {
-                std::error_code ec;
-                if (target == reference || fs::equivalent(target, reference, ec))
-                    return true;
-                // Before the first save only the parent directories can be compared by identity.
-                if (!fs::equivalent(target.parent_path(), reference.parent_path(), ec))
-                    return false;
-#if defined(_WIN32) || defined(__APPLE__)
-                // Default Windows and macOS volumes ignore filename case.
-                if (!fs::exists(target, ec) && !fs::exists(reference, ec))
-                    return ImStricmp(target.filename().string().c_str(), reference.filename().string().c_str()) == 0;
-#endif
-                return target.filename() == reference.filename();
-            };
-            if (std::ranges::any_of(reference_files, same_file))
-            {
-                failed += "'" + path + "' (shared with ground truth)\n";
-                continue;
-            }
-            std::cout << "saving result to: " << path << std::endl;
-            if (!session.point_clouds_container.save_poses(path, false))
-                failed += "'" + path + "'\n";
+            std::cout << "not saving poses of point cloud session: " << session.session_file_name << std::endl;
+            continue;
         }
+
+        const auto& path = session.point_clouds_container.poses_file_name;
+        std::error_code ec;
+        const bool created = !reference_files.empty() && !fs::exists(path, ec);
+        if (created)
+        {
+            // Create exclusively so equivalent() sees the actual file, including case aliases and dangling reference links.
+            auto* file = std::fopen(path.c_str(), "wx");
+            if (!file)
+            {
+                failed += "'" + path + "'\n";
+                continue;
+            }
+            std::fclose(file);
+        }
+
+        const auto conflicts = [&](const fs::path& reference)
+        {
+            if (!fs::exists(reference, ec))
+                return bool(ec);
+            return fs::equivalent(path, reference, ec) || ec;
+        };
+        if (std::ranges::any_of(reference_files, conflicts))
+            failed += "'" + path + (ec ? "' (cannot verify ground truth)\n" : "' (shared with ground truth)\n");
+        else
+        {
+            std::cout << "saving result to: " << path << std::endl;
+            if (session.point_clouds_container.save_poses(path, false))
+                continue;
+            failed += "'" + path + "'\n";
+        }
+        if (created && !fs::remove(path, ec) && ec)
+            failed += "Could not remove empty file '" + path + "'\n";
     }
+
+    if (!skipped.empty())
+        pfd::message(
+            "Protected ground truth sessions",
+            "Skipped these imported references. To save one, select it as Ground truth and then deselect it.\n" + skipped,
+            pfd::choice::ok,
+            pfd::icon::warning);
 
     if (!failed.empty())
     {
@@ -1991,6 +2021,7 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
 
         _project_settings.session_file_names = std::move(session_file_names);
         _project_settings.ground_truth_files.clear();
+        _project_settings.manual_ground_truth = false;
         edges = std::move(project_edges);
         loaded_sessions = false;
         project_load_pending = true;
@@ -2196,7 +2227,10 @@ void loadSessions()
         }
 
         if (session.is_ground_truth)
-            project_settings.ground_truth_files.insert(ps);
+        {
+            project_settings.ground_truth_files[ps] = true;
+            project_settings.manual_ground_truth = false;
+        }
         else
             project_settings.ground_truth_files.erase(ps);
         applyIntersectionSettings(session.point_clouds_container);
@@ -2277,7 +2311,7 @@ void finishLoadingSessions()
     updateLoadedSessions();
     // reorder: ground truth sessions first. The order is decided before any session is moved, and each session is
     // moved, not copied, so the points of all sessions are not held twice.
-    // Keep the order of all files marked as ground truth on disk, even after the radio button selected just one.
+    // Keep the order of imported references even when only one is selected.
     const auto ground_truth_first = [](const Session& s)
     {
         return loaded_sessions && (s.is_ground_truth || project_settings.ground_truth_files.contains(s.session_file_name));
@@ -2382,11 +2416,11 @@ void removeSessions(const std::vector<bool>& marked)
 
     resetLoopClosureSelection();
     updateLoadedSessions();
-    // Restore the last remaining on-disk reference only when the selected one was removed.
-    if (removed_reference)
+    // Only automatic selection falls back to another imported reference.
+    if (removed_reference && !project_settings.manual_ground_truth)
     {
         for (auto& session : sessions)
-            session.is_ground_truth = project_settings.ground_truth_files.contains(session.session_file_name);
+            session.is_ground_truth = project_settings.protects(session);
     }
     syncSessionSelection();
 
@@ -2863,6 +2897,18 @@ void settings_gui()
 
             if (loaded_sessions)
             {
+                if (old_index_gt != index_gt)
+                {
+                    project_settings.manual_ground_truth = true;
+                    for (int index : { old_index_gt, index_gt })
+                    {
+                        if (index < 0)
+                            continue;
+                        const auto it = project_settings.ground_truth_files.find(sessions[index].session_file_name);
+                        if (it != project_settings.ground_truth_files.end())
+                            it->second = index == index_gt;
+                    }
+                }
                 if ((old_index_gt != index_gt) || (old_index_gizmo != index_gizmo))
                 {
                     for (size_t i = 0; i < sessions.size(); i++)
@@ -3754,7 +3800,7 @@ void display()
             if (ImGui::MenuItem("Save session poses", nullptr, nullptr, loaded_sessions && !sessions.empty()))
                 save_results(sessions);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Overwrite the poses file of every session except ground truth");
+                ImGui::SetTooltip("Save poses except for selected and protected ground truth sessions");
 
             if (ImGui::BeginMenu("Export trajectory as TUM", loaded_sessions && !sessions.empty()))
             {
