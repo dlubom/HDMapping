@@ -62,10 +62,13 @@ TEST_CASE("LAZ readers detect an incomplete calibration-room scan" * doctest::sk
     CHECK_FALSE(cloud.load_pc(scan.string(), false));
     // Step 1 returns the prefix it could decode before the read error.
     const auto points = load_point_cloud(scan.string(), false, 0, 10000, {});
-    std::filesystem::remove(scan);
     CHECK_FALSE(points.empty());
     CHECK(points.size() < 1'456'559);
 
-    PointCloud missing;
-    CHECK_FALSE(missing.load_pc(scan.string(), false));
+    // Keep only the public LAS header of this recording, without its variable-length records.
+    std::filesystem::resize_file(scan, 227);
+    PointCloud incomplete;
+    CHECK_FALSE(incomplete.load_pc(scan.string(), false));
+    REQUIRE(std::filesystem::remove(scan));
+    CHECK_FALSE(incomplete.load_pc(scan.string(), false));
 }
