@@ -47,6 +47,7 @@
 
 #include <RaylibWidgets/MeasureTool.h>
 #include <RaylibWidgets/PlatformKeys.h>
+#include <RaylibWidgets/SectionTool.h>
 
 #ifdef _WIN32
 #include "resource.h"
@@ -76,7 +77,7 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "
                                                          { "", "D", "" },
                                                          { "", SHORTCUT_CTRL "+D", "Remove session(s)" },
                                                          { "", "E", "" },
-                                                         { "", SHORTCUT_CTRL "+E", "Measure distance" },
+                                                         { "", SHORTCUT_CTRL "+M", "Measure distance" },
                                                          { "", "F", "" },
                                                          { "", SHORTCUT_CTRL "+F", "" },
                                                          { "", "G", "" },
@@ -90,9 +91,9 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "
                                                          { "", "K", "" },
                                                          { "", SHORTCUT_CTRL "+K", "" },
                                                          { "", "L", "" },
-                                                         { "", SHORTCUT_CTRL "+L", "Load sessions" },
+                                                         { "", SHORTCUT_CTRL "+Shift+L", "Load sessions" },
                                                          { "", "M", "" },
-                                                         { "", SHORTCUT_CTRL "+M", "Manual loop closure" },
+                                                         { "", SHORTCUT_CTRL "+L", "Manual loop closure" },
                                                          { "", "N", "" },
                                                          { "", SHORTCUT_CTRL "+N", "" },
                                                          { "", "O", "" },
@@ -229,16 +230,20 @@ bool gui_xy_grid_1x1 = false;
 bool gui_xy_grid_01x01 = false;
 
 raylib_widgets::MeasureTool measure_tool;
+raylib_widgets::SectionTool section_tool;
 
 TaitBryanPose motion_model_weights = { 0.01, 0.01, 0.01, 0.1, 0.1, 0.1 };
 ///////////////////////////////////////////////////////////////////////////////////
 
 //! Measure tool picking: the front-most point under (x, y) among the visible sessions, skipping points that an
-//! active intersection hides (same slab test as ScanRenderer's shader).
+//! active intersection or the section view hides (same tests as ScanRenderer's shader).
 bool pickSessionPoint(int x, int y, Eigen::Vector3d& out)
 {
     const LaserBeam beam = GetLaserBeam(x, y);
     raylib_widgets::RayPointPicker picker(beam.position, beam.direction, measure_tool.pick_radius_m, is_ortho);
+
+    Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+    const int clip_count = section_tool.clipPlanes(clip_planes);
 
     for (const auto& session : sessions)
     {
@@ -260,6 +265,8 @@ bool pickSessionPoint(int x, int y, Eigen::Vector3d& out)
                     !((pcc.xz_intersection && std::abs(p.y()) < pcc.intersection_width) ||
                       (pcc.yz_intersection && std::abs(p.x()) < pcc.intersection_width) ||
                       (pcc.xy_intersection && std::abs(p.z()) < pcc.intersection_width)))
+                    continue;
+                if (clip_count > 0 && !raylib_widgets::SectionTool::keeps(clip_planes, clip_count, p))
                     continue;
                 picker.test(p);
             }
@@ -2021,8 +2028,8 @@ void appendSession(const std::string& ps)
         for (auto& pc : session.point_clouds_container.point_clouds)
             pc.point_size = point_size;
 
-        sessions.push_back(session);
-        if (session.is_ground_truth)
+        sessions.push_back(std::move(session));
+        if (sessions.back().is_ground_truth)
             index_gt = sessions.size() - 1;
     }
 }
@@ -2030,32 +2037,27 @@ void appendSession(const std::string& ps)
 // Reorders (ground truth first), recolors and re-uploads the loaded sessions.
 void finishLoadingSessions()
 {
-    // reorder
-    std::vector<Session> sessions_reorder;
-    std::vector<std::string> session_file_names_reordered;
-
-    std::map<int, int> map_reorder;
-    // project_settings.session_file_names.
-    int new_index = 0;
+    // reorder: ground truth sessions first. The order is decided before any session is moved, and each session is
+    // moved, not copied, so the points of all sessions are not held twice.
+    std::vector<size_t> order;
     for (size_t i = 0; i < sessions.size(); i++)
-    {
         if (sessions[i].is_ground_truth)
-        {
-            sessions_reorder.push_back(sessions[i]);
-            session_file_names_reordered.push_back(project_settings.session_file_names[i]);
-            map_reorder[i] = new_index++;
-        }
-    }
+            order.push_back(i);
     for (size_t i = 0; i < sessions.size(); i++)
-    {
         if (!sessions[i].is_ground_truth)
-        {
-            sessions_reorder.push_back(sessions[i]);
-            session_file_names_reordered.push_back(project_settings.session_file_names[i]);
-            map_reorder[i] = new_index++;
-        }
+            order.push_back(i);
+
+    std::vector<Session> sessions_reorder;
+    sessions_reorder.reserve(sessions.size());
+    std::vector<std::string> session_file_names_reordered;
+    std::map<int, int> map_reorder;
+    for (size_t new_index = 0; new_index < order.size(); new_index++)
+    {
+        sessions_reorder.push_back(std::move(sessions[order[new_index]]));
+        session_file_names_reordered.push_back(project_settings.session_file_names[order[new_index]]);
+        map_reorder[static_cast<int>(order[new_index])] = static_cast<int>(new_index);
     }
-    sessions = sessions_reorder;
+    sessions = std::move(sessions_reorder);
     project_settings.session_file_names = session_file_names_reordered;
 
     for (auto& e : edges)
@@ -2772,6 +2774,11 @@ void display()
 {
     syncSessionRenderers(sessions);
 
+    {
+        Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+        setSessionClipPlanes(clip_planes, section_tool.clipPlanes(clip_planes));
+    }
+
     ImGuiIO& io = ImGui::GetIO();
     rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
 
@@ -3454,11 +3461,11 @@ void display()
 
     // Same enable rule as the "Manual Loop Closure" menu item; closing is always allowed.
     if (is_loop_closure_gui || number_visible_sessions == 1 || number_visible_sessions == 2)
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false))
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L, false))
             is_loop_closure_gui = !is_loop_closure_gui;
 
     // Same enable rule as the "Measure distance" menu item.
-    if (!is_loop_closure_gui && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_E, false))
+    if (!is_loop_closure_gui && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false))
         measure_tool.open = !measure_tool.open;
 
     // Ctrl+G: bring the rotation center to the gizmo (session or edge gizmo, both kept in m_gizmo).
@@ -3532,7 +3539,10 @@ void display()
                 remove_gui = true;
 
             if (ImGui::MenuItem(
-                    "Load sessions", SHORTCUT_CTRL "+L", nullptr, (project_settings.session_file_names.size() > 0) && !loaded_sessions))
+                    "Load sessions",
+                    SHORTCUT_CTRL "Shift+L",
+                    nullptr,
+                    (project_settings.session_file_names.size() > 0) && !loaded_sessions))
                 loadSessions();
 
             ImGui::Separator();
@@ -4119,16 +4129,20 @@ void display()
             // bool prev_is_loop_closure_gui
             ImGui::MenuItem(
                 "Manual Loop Closure",
-                SHORTCUT_CTRL "+M",
+                SHORTCUT_CTRL "+L",
                 &is_loop_closure_gui,
                 (number_visible_sessions == 1 || number_visible_sessions == 2));
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Manually connect overlapping scan sections");
 
             ImGui::Separator();
-            ImGui::MenuItem("Measure distance", SHORTCUT_CTRL "+E", &measure_tool.open, !is_loop_closure_gui);
+            ImGui::MenuItem("Measure distance", SHORTCUT_CTRL "+M", &measure_tool.open, !is_loop_closure_gui);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Pick 2 points on the point clouds and measure the distance between them");
+
+            ImGui::MenuItem("Section view", nullptr, &section_tool.open);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Cut the point clouds with 2 planes and keep only the section between them");
 
             ImGui::EndMenu();
         }
@@ -4373,10 +4387,18 @@ void display()
         measure_tool.open = false;
     }
 
-    measure_tool.gui(
-        (gui_xz_intersection || gui_yz_intersection || gui_xy_intersection)
-            ? "Intersection active: only points inside the intersection are picked"
-            : "");
+    section_tool.gui(rotation_center.cast<double>());
+
+    {
+        Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+        const char* note = "";
+        if (section_tool.clipPlanes(clip_planes) > 0)
+            note = "Section view active: only points inside the section are picked";
+        else if (gui_xz_intersection || gui_yz_intersection || gui_xy_intersection)
+            note = "Intersection active: only points inside the intersection are picked";
+        measure_tool.gui(note);
+    }
+    section_tool.draw3D(camera);
     for (const auto& label : measure_tool.labels())
     {
         const Eigen::Vector3f p = label.position.cast<float>();

@@ -9,7 +9,6 @@ permissions:
 env:
   BUILD_TYPE: Release
   EXTENDED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-  VALGRIND_OPTS: --tool=memcheck --track-origins=yes --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99
 
 jobs:
   build:
@@ -51,7 +50,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update --allow-releaseinfo-change
-          sudo apt-get install -y --no-install-recommends libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libtbb-dev libegl1-mesa-dev libglu1-mesa-dev libopencv-dev libproj-dev libbz2-dev
+          sudo apt-get install -y --no-install-recommends libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libtbb-dev libegl1-mesa-dev libglu1-mesa-dev libopencv-dev libproj-dev libbz2-dev valgrind
+          echo "CXXFLAGS=-g1" >> "$GITHUB_ENV"
+          echo "VALGRIND_OPTS=--tool=memcheck --track-origins=yes --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=99" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
 
       - name: Install dependencies (macOS)
@@ -60,10 +61,6 @@ jobs:
 
       - name: Set up build tools
         uses: ./.github/actions/setup-build-tools
-
-      - name: Include debug information for Memcheck
-        if: matrix.mode == 'release'
-        run: echo "CXXFLAGS=-g1" >> "$GITHUB_ENV"
 
       # CMAKE_BUILD_TYPE for the single-config generators (Linux, macOS); --config and -C for Visual Studio (Windows)
       - name: Configure
@@ -116,7 +113,6 @@ jobs:
       - name: Enable Memcheck on the existing Release tests
         if: matrix.mode == 'release'
         run: |
-          sudo apt-get install -y --no-install-recommends valgrind
           cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
 
       - name: Run CTest with memory checks on both LAZ readers
