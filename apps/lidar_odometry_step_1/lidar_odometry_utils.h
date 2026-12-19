@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <pch/pch.h>
 #include <stop_token>
 #include <vector>
@@ -377,6 +378,16 @@ struct PointBuckets
     int nv_bin_outdoor = -1;
 };
 
+// Bin of a unit normal vector (each component in (-1, 1)) in the normal-vector histogram used for anisotropic
+// weighting: a 101 x 101 x 101 grid with cells 0.02 wide on each axis, each component binned on its own.
+inline int normal_vector_bucket_index(double x, double y, double z)
+{
+    const int ix = static_cast<int>(std::floor((x + 1.0) * 0.5 * 100.0));
+    const int iy = static_cast<int>(std::floor((y + 1.0) * 0.5 * 100.0));
+    const int iz = static_cast<int>(std::floor((z + 1.0) * 0.5 * 100.0));
+    return ix + iy * 101 + iz * 101 * 101;
+}
+
 // hierarchical version: updates both indoor and outdoor, then links buckets
 void update_rgd_hierarchy(
     const NDT::GridParameters& rgd_params_indoor,
@@ -491,9 +502,23 @@ std::vector<NodeRange> plan_nodes(
     double min_duration_s,
     bool merge);
 
+//! End of the time window whose points go to a node: the first pose after the node, so that consecutive nodes leave no
+//! points between them. Where there is no pose after the node, or it comes more than max_gap_s after the node's last
+//! pose (a gap in the IMU data), the window ends at the node's last pose.
+//! @param pose_times - pose timestamps [s], ascending
+double node_points_end_time(const std::vector<double>& pose_times, const NodeRange& node, double max_gap_s);
+
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 
 fs::path get_next_result_path(const fs::path& working_directory);
+
+//! Per-chunk, per-pose sums of the normal equations in optimize_lidar_odometry. The caller keeps one per run: its memory
+//! is reused from one iteration to the next and is never shared between two runs.
+struct LidarOdometryHessianChunks
+{
+    std::vector<std::vector<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>>> AtPA;
+    std::vector<std::vector<Eigen::Matrix<double, 6, 1>>> AtPB;
+};
 
 // this function performs main LiDAR odometry calculations
 void optimize_lidar_odometry(
@@ -525,7 +550,8 @@ void optimize_lidar_odometry(
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
     const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor);
+    const std::vector<double>& table_buckets_nv_outdoor,
+    LidarOdometryHessianChunks& hessian_chunks);
 
 void optimize_sf2(
     std::vector<Point3Di>& intermediate_points,
@@ -612,15 +638,18 @@ bool process_worker_step_lidar_odometry_core(
     int& iter_end,
     double& delta,
     double& lm_factor,
+    LidarOdometryHessianChunks& hessian_chunks,
     std::stop_token stop = {});
 
+//! last_map_update_pose: the run's pose of the last hierarchical map update; empty at the start of a run
 bool process_worker_step_update_rgd_after(
     double& acc_distance,
     LidarOdometryParams& params,
     std::vector<Point3Di>& points_global,
     WorkerData& worker_data,
     LookupStats& lookup_stats,
-    std::vector<Point3Di>& intermediate_points);
+    std::vector<Point3Di>& intermediate_points,
+    std::optional<Eigen::Affine3d>& last_map_update_pose);
 
 // parked is true while the run waits on pause between workers: it then touches no file until resumed
 bool compute_step_2(
@@ -727,5 +756,7 @@ namespace MLvxCalib
     int GetImuIdToUse(const std::unordered_map<int, std::string>& idToSn, const std::string& snToUse);
 } // namespace MLvxCalib
 
-void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::stop_token stop = {});
-void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::stop_token stop = {});
+//! One consistency iteration; false with @p error set when a node cache file cannot be read (trajectory not changed).
+bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error, std::stop_token stop = {});
+//! As Consistency, with multiple Gaussians per bucket.
+bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error, std::stop_token stop = {});

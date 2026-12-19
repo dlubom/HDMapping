@@ -41,7 +41,6 @@ class ControlPoints
 {
 public:
     ControlPoints() = default;
-    ~ControlPoints() = default;
 
     bool is_imgui = false;
     std::vector<ControlPoint> cps;

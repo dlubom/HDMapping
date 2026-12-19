@@ -60,7 +60,6 @@ public:
     bool use_gnss_correspondences = true;
 
     PoseGraphLoopClosure() {};
-    ~PoseGraphLoopClosure() {};
 
     //! Construct a manual edge from the current endpoint poses and default information weights.
     static Edge make_edge(const PointClouds& clouds, int from, int to);

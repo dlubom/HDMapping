@@ -406,7 +406,9 @@ namespace
                     return save_poses(output.string(), poses, names);
                 }
                 Session session;
-                session.fill_session_from_worker_data(workers, selected, !selected, !selected, params.threshould_output_filter);
+                std::string error;
+                if (!session.fill_session_from_worker_data(workers, selected, !selected, !selected, params.threshould_output_filter, error))
+                    throw std::runtime_error(error);
                 check_stop(context.stop);
                 return save_all_to_las(session, output.string(), !selected, true);
             });
@@ -632,7 +634,14 @@ proc::RunResult ExecuteStep1Operation(const proc::OperationRequest& request, con
             processed = true;
         }
         else if (consistency)
-            run_consistency(workers, params, control);
+        {
+            std::string error;
+            if (!run_consistency(workers, params, error, control))
+            {
+                check_stop(context.stop);
+                return failure("consistency_failed", error);
+            }
+        }
         else if (reference)
             apply_reference(snapshot_root, request.scope, params, control);
 

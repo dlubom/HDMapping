@@ -13,6 +13,7 @@
 #include <Core/pfd_wrapper.hpp>
 #include <Core/transformations.h>
 #include <Core/utils.hpp>
+#include <HDMapping/Assert.h>
 
 #include <python-scripts/constraints/quaternion_constraint_jacobian.h>
 #include <python-scripts/constraints/relative_pose_quaternion_cw_jacobian.h>
@@ -826,6 +827,7 @@ void ManualPoseGraphLoopClosure::Gui(
                             cache_edited();
                     }
 
+                    HDMAPPING_ASSERT(i < edges.size());
                     ImGui::BeginDisabled(true);
                     ImGui::PushItemWidth(ImGuiNumberWidth);
                     ImGui::InputInt(("Source##" + std::to_string(i)).c_str(), &edges[i].index_from);
@@ -837,8 +839,9 @@ void ManualPoseGraphLoopClosure::Gui(
             }
             ImGui::EndChild();
 
-            if (!edges.empty() && ((prev_gizmo != gizmo) || (prev_index_active_edge != index_active_edge)))
+            if (!edges.empty() && (prev_gizmo != gizmo || prev_index_active_edge != index_active_edge))
             {
+                HDMAPPING_ASSERT(index_active_edge >= 0 && index_active_edge < static_cast<int>(edges.size()));
                 auto m_to = point_clouds_container.point_clouds[edges[index_active_edge].index_from].m_pose *
                     affine_matrix_from_pose_tait_bryan(edges[index_active_edge].relative_pose_tb);
 

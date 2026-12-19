@@ -145,7 +145,9 @@ PYBIND11_MODULE(lidar_odometry_py, m)
         "run_consistency",
         [](std::vector<WorkerData>& worker_data, const LidarOdometryParams& params)
         {
-            run_consistency(worker_data, params);
+            std::string error;
+            if (!run_consistency(worker_data, params, error))
+                throw std::runtime_error(error);
         },
         py::arg("worker_data"),
         py::arg("params"),

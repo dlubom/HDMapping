@@ -453,25 +453,50 @@ std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector
         if (!is_legacy)
         {
             // check if all needed columns are in csv
+            // a row with a field that is not a number (e.g. nan) is skipped, so that it does not drop the rest of the file;
+            // rows with a wrong number of fields are dropped by csv-parser before this loop and are not counted
+            size_t rows = 0;
+            size_t skippedRows = 0;
+            size_t firstSkippedRow = 0;
+            std::string firstSkippedError;
             for (auto row : reader)
             {
                 if (stop.stop_requested())
                     return {};
-                int imu_id = -1;
-                if (hasImuIdColumn)
+                rows++;
+                try
                 {
-                    imu_id = row["imuId"].get<int>();
-                }
-                if (imu_id < 0 || imuToUse == imu_id)
+                    int imu_id = -1;
+                    if (hasImuIdColumn)
+                    {
+                        imu_id = row["imuId"].get<int>();
+                    }
+                    if (imu_id < 0 || imuToUse == imu_id)
+                    {
+                        double timestamp = row["timestamp"].get<double>();
+                        double timestampUnix = !validate || hasUnixTimestampColumn ? row["timestampUnix"].get<double>() : 0.0;
+                        Eigen::Vector3f gyr(row["gyroX"].get<float>(), row["gyroY"].get<float>(), row["gyroZ"].get<float>());
+                        Eigen::Vector3f acc(row["accX"].get<float>(), row["accY"].get<float>(), row["accZ"].get<float>());
+                        if (validate &&
+                            (!std::isfinite(timestamp) || !std::isfinite(timestampUnix) || !gyr.allFinite() || !acc.allFinite()))
+                            throw std::invalid_argument("Non-finite IMU sample");
+                        all_data.emplace_back(std::pair(timestamp / 1e9, timestampUnix / 1e9), gyr, acc);
+                    }
+                } catch (const std::runtime_error& e)
                 {
-                    double timestamp = row["timestamp"].get<double>();
-                    double timestampUnix = !validate || hasUnixTimestampColumn ? row["timestampUnix"].get<double>() : 0.0;
-                    Eigen::Vector3f gyr(row["gyroX"].get<float>(), row["gyroY"].get<float>(), row["gyroZ"].get<float>());
-                    Eigen::Vector3f acc(row["accX"].get<float>(), row["accY"].get<float>(), row["accZ"].get<float>());
-                    if (validate && (!std::isfinite(timestamp) || !std::isfinite(timestampUnix) || !gyr.allFinite() || !acc.allFinite()))
-                        throw std::invalid_argument("Non-finite IMU sample");
-                    all_data.emplace_back(std::pair(timestamp / 1e9, timestampUnix / 1e9), gyr, acc);
+                    if (validate)
+                        throw;
+                    if (skippedRows++ == 0)
+                    {
+                        firstSkippedRow = rows;
+                        firstSkippedError = e.what();
+                    }
                 }
+            }
+            if (skippedRows > 0)
+            {
+                std::cout << "load_imu warning for file: '" << imu_file << "': skipped " << skippedRows << " of " << rows
+                          << " rows, first: row " << firstSkippedRow << " after the header (" << firstSkippedError << ")" << std::endl;
             }
         }
         if (is_legacy)
@@ -479,20 +504,33 @@ std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector
             std::ifstream myfile(imu_file);
             if (myfile.is_open())
             {
-                bool repeatLastSample = false;
-                for (std::string line; std::getline(myfile, line);)
+                // a row whose 7 values cannot be read is skipped, so that it is not filled with whatever the previous row left in `data`
+                // (the end of the file is no longer read as one more, empty row); blank lines are not rows
+                size_t rows = 0;
+                size_t skippedRows = 0;
+                size_t firstSkippedRow = 0;
+                std::string line;
+                while (std::getline(myfile, line))
                 {
-                    repeatLastSample = false;
                     if (stop.stop_requested())
                         return {};
+                    if (line.find_first_not_of(" \t\r") == std::string::npos)
+                    {
+                        continue;
+                    }
+                    rows++;
                     double data[7];
                     double timestampUnix = 0.0;
                     int imuId = 0;
                     std::istringstream iss(line);
                     if (!(iss >> data[0] >> data[1] >> data[2] >> data[3] >> data[4] >> data[5] >> data[6]))
                     {
-                        if (validate && line.find_first_not_of(" \t\r") != std::string::npos)
+                        if (validate)
                             throw std::invalid_argument("Invalid legacy IMU sample");
+                        if (skippedRows++ == 0)
+                        {
+                            firstSkippedRow = rows;
+                        }
                         continue;
                     }
                     if (!iss.eof())
@@ -512,16 +550,12 @@ std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector
                         if (validate && (!std::isfinite(data[0]) || !std::isfinite(timestampUnix) || !gyr.allFinite() || !acc.allFinite()))
                             throw std::invalid_argument("Non-finite legacy IMU sample");
                         all_data.emplace_back(std::pair(data[0] / 1e9, timestampUnix / 1e9), gyr, acc);
-                        repeatLastSample = imuId == 0 && !myfile.eof();
                     }
                 }
-                // Legacy odometry revisits the last IMU 0 sample at the closing newline.
-                // Preserve the zero-time AHRS update using the parsed sample.
-                if (repeatLastSample)
+                if (skippedRows > 0)
                 {
-                    auto sample = all_data.back();
-                    std::get<0>(sample).second = 0.0;
-                    all_data.push_back(std::move(sample));
+                    std::cout << "load_imu warning for file: '" << imu_file << "': skipped " << skippedRows << " of " << rows
+                              << " rows, first: row " << firstSkippedRow << " (the 7 values could not be read)" << std::endl;
                 }
                 myfile.close();
             }
@@ -838,6 +872,14 @@ std::vector<NodeRange> plan_nodes(
         }
     }
     return nodes;
+}
+
+double node_points_end_time(const std::vector<double>& pose_times, const NodeRange& node, double max_gap_s)
+{
+    const double last = pose_times[node.end - 1];
+    if (node.end < pose_times.size() && pose_times[node.end] - last <= max_gap_s)
+        return pose_times[node.end];
+    return last;
 }
 
 std::unordered_map<int, std::string> MLvxCalib::GetIdToSnMapping(const std::string& filename)
