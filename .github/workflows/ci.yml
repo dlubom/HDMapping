@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'mcp/**']
   pull_request:
     branches: [main]
   release:
@@ -14,7 +14,7 @@ permissions:
 
 # Group initial runs by PR. A rerun must never cancel CI for a newer commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && (github.head_ref || startsWith(github.ref, 'refs/heads/mcp/') && github.ref_name) || github.run_id }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     needs: clang-format
     uses: ./.github/workflows/build.yml
 
-  # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
+  # Publish packages after both the installed and packaged products have passed relocation checks.
   package:
     name: Package
     needs: build

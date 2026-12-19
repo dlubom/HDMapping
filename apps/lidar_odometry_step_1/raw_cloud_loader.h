@@ -28,7 +28,7 @@ struct RawCloudLoader
     //! Load chunk i into ppf[i] if step 1 needs it and it is not in memory. Lazy loading reads every chunk twice (the
     //! range pass in load_data, then here), so a chunk that changed in between is refused rather than silently processed.
     //! @return false if chunk i was refused; error says why
-    bool ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i);
+    bool ensure(std::vector<std::vector<Point3Di>>& ppf, size_t i, std::stop_token stop = {});
     //! Free ppf[i] for good: step 1 has passed its last point.
     void release(std::vector<std::vector<Point3Di>>& ppf, size_t i);
 };

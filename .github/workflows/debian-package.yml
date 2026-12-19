@@ -8,7 +8,11 @@ env:
 
 jobs:
   package:
-    name: ubuntu-24.04
+    name: ubuntu-24.04 (MCP ${{ matrix.mcp }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mcp: ${{ fromJSON((startsWith(github.ref, 'refs/heads/mcp/') || startsWith(github.head_ref, 'mcp/')) && '["ON","OFF"]' || '["ON"]') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -18,6 +22,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: true
           fetch-depth: 0
 
@@ -33,8 +38,13 @@ jobs:
       - name: Set up build tools
         uses: ./.github/actions/setup-build-tools
 
+      # MCP ON gets the pinned Go toolchain and archive checksums from cmake/go.cmake.
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_BUNDLED_FREEGLUT=0 -DBUILD_WITH_BUNDLED_EIGEN=0 -DBUILD_WITH_BUNDLED_LIBLASZIP=0 -DBUILD_WITH_BUNDLED_ONETBB=0 -DBUILD_TESTING=ON -DCPACK_PACKAGE_FILE_NAME=hd_mapping-${{ env.VERSION }}-amd64
+        run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_WITH_BUNDLED_FREEGLUT=0 -DBUILD_WITH_BUNDLED_EIGEN=0 -DBUILD_WITH_BUNDLED_LIBLASZIP=0 -DBUILD_WITH_BUNDLED_ONETBB=0 -DBUILD_TESTING=ON ${{ matrix.mcp == 'OFF' && '-DBUILD_WITH_MCP=OFF -DHDMAPPING_GO_EXECUTABLE=must-not-run-go' || '' }} -DHDMAPPING_MCP_QUALITY=${{ matrix.mcp }} -DCPACK_PACKAGE_FILE_NAME=hd_mapping-${{ env.VERSION }}-amd64
+
+      - name: Check MCP quality
+        if: matrix.mcp == 'ON'
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --target mcp-check mcp-check-controls
 
       - name: Build
         run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 2 --target package
@@ -43,10 +53,18 @@ jobs:
         working-directory: build
         run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
 
+      - name: Check installed product relocation
+        run: python3 scripts/check_mcp_install.py --build-dir build --config ${{ env.BUILD_TYPE }} --mcp ${{ matrix.mcp }}
+
+      - name: Check Debian package relocation
+        run: |
+          dpkg-deb --extract "build/hd_mapping-${VERSION}-amd64.deb" "$RUNNER_TEMP/debian-package"
+          python3 scripts/check_mcp_install.py --build-dir build --config ${{ env.BUILD_TYPE }} --mcp ${{ matrix.mcp }} --package-dir "$RUNNER_TEMP/debian-package/usr" --package-executable bin/hdmapping-hdmapping_mcp
+
       - name: Upload Debian package as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hd_mapping-deb-${{ env.VERSION }}
+          name: hd_mapping-deb-${{ env.VERSION }}${{ matrix.mcp == 'ON' && '-mcp' || '' }}
           path: ${{ github.workspace }}/build/*.deb
 
       - name: Attach to GitHub release

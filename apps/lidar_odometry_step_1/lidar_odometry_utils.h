@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <pch/pch.h>
+#include <stop_token>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -54,6 +55,19 @@ struct RawCloudLoader; // raw_cloud_loader.h: raw point clouds loaded per file d
 struct LoadProgress; // recording_source.h: progress of load_data
 class RunReport;
 class PointsGlobalSpill; // points_global_spill.h: step 2's map buffer kept in a file
+
+//! Optional cancellation and progress for a managed Step 1 operation.
+struct OdometryControl
+{
+    std::stop_token stop;
+    std::function<void(const char*, size_t, size_t)> progress;
+
+    void report(const char* stage, size_t current, size_t total) const
+    {
+        if (progress)
+            progress(stage, current, total);
+    }
+};
 
 //! A stretch at rest found by the IMU rest detection in compute_step_1.
 struct StationarySegment
@@ -416,7 +430,8 @@ void update_rgd_spherical_coordinates(
 //! @param imu_file - path to file with IMU data
 //! @param imuToUse - id number of IMU to use, the same index as in pointcloud return by @ref load_point_cloud
 //! @return vector of tuples (std::pair<timestamp, timestampUnix>, angular_velocity, linear_acceleration)
-std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> load_imu(const std::string& imu_file, int imuToUse);
+std::vector<std::tuple<std::pair<double, double>, Eigen::Vector3f, Eigen::Vector3f>> load_imu(
+    const std::string& imu_file, int imuToUse, bool validate = false, std::stop_token stop = {});
 
 //! Averages IMU samples over consecutive time bins of 1 / target_rate_hz seconds, counted from the first sample.
 //! Each non-empty bin becomes one sample with the mean angular velocity and acceleration, stamped with the timestamps
@@ -450,7 +465,9 @@ std::vector<Point3Di> load_point_cloud(
     double filter_threshold_xy_inner,
     double filter_threshold_xy_outer,
     const std::unordered_map<int, Eigen::Affine3d>& calibrations,
-    std::vector<uint16_t>* rings = nullptr);
+    std::vector<uint16_t>* rings = nullptr,
+    bool validate = false,
+    std::stop_token stop = {});
 
 //! A stretch of time without LiDAR points, in seconds.
 struct LidarGap
@@ -493,7 +510,7 @@ double node_points_end_time(const std::vector<double>& pose_times, const NodeRan
 
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 
-fs::path get_next_result_path(const std::string& working_directory);
+fs::path get_next_result_path(const fs::path& working_directory);
 
 //! Per-chunk, per-pose sums of the normal equations in optimize_lidar_odometry. The caller keeps one per run: its memory
 //! is reused from one iteration to the next and is never shared between two runs.
@@ -621,7 +638,8 @@ bool process_worker_step_lidar_odometry_core(
     int& iter_end,
     double& delta,
     double& lm_factor,
-    LidarOdometryHessianChunks& hessian_chunks);
+    LidarOdometryHessianChunks& hessian_chunks,
+    std::stop_token stop = {});
 
 //! last_map_update_pose: the run's pose of the last hierarchical map update; empty at the start of a run
 bool process_worker_step_update_rgd_after(
@@ -641,7 +659,8 @@ bool compute_step_2(
     std::atomic<float>& loProgress,
     const std::atomic<bool>& pause,
     bool debugMsg,
-    std::atomic<bool>& parked);
+    std::atomic<bool>& parked,
+    const OdometryControl& control = {});
 
 // for reconstructing worker data from step 1 output
 bool loadLaz(
@@ -716,7 +735,7 @@ namespace MLvxCalib
     //! Parse the calibration file and return a map from serial number to calibration.
     //! @param filename calibration file
     //! @return map of extrinsic calibration, where key is serial number of the lidar.
-    std::unordered_map<std::string, Eigen::Affine3d> GetCalibrationFromFile(const std::string& filename);
+    std::unordered_map<std::string, Eigen::Affine3d> GetCalibrationFromFile(const std::string& filename, bool validate = false);
 
     //! Parse the calibration file and return a serial number of the Livox to use for IMU.
     //! @param filename calibration file
@@ -738,6 +757,6 @@ namespace MLvxCalib
 } // namespace MLvxCalib
 
 //! One consistency iteration; false with @p error set when a node cache file cannot be read (trajectory not changed).
-bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);
+bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error, std::stop_token stop = {});
 //! As Consistency, with multiple Gaussians per bucket.
-bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);
+bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error, std::stop_token stop = {});

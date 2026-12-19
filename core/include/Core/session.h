@@ -38,6 +38,12 @@ public:
     static bool is_point_cloud_file(const std::string& file_name);
     bool save(
         const std::string& file_name, const std::string& poses_file_name, const std::string& initial_poses_file_name, bool is_subsession);
+    //! Use the native session metadata codec with private snapshot scan paths relative to the entry.
+    bool load_snapshot_metadata(const std::filesystem::path& file);
+    //! Read the complete native MJS with strict paths and complete pose coverage.
+    bool load_published(const std::filesystem::path& file);
+    bool save_snapshot_metadata(const std::filesystem::path& file, const std::string& poses, const std::string& initial_poses);
+
     //! Replaces the point clouds with the nodes' cache files. On a file that cannot be read: false, @p error names the file
     //! and the session has no point clouds.
     bool fill_session_from_worker_data(
@@ -47,6 +53,23 @@ public:
         bool apply_pose,
         double threshould_output_filter,
         std::string& error);
+
+private:
+    bool load_impl(
+        const std::filesystem::path& file,
+        bool is_decimate,
+        double bucket_x,
+        double bucket_y,
+        double bucket_z,
+        bool calculate_offset,
+        bool metadata_only,
+        bool strict_paths = false);
+    bool save_impl(
+        const std::filesystem::path& file,
+        const std::string& poses,
+        const std::string& initial_poses,
+        bool is_subsession,
+        bool metadata_only);
 };
 
 // Step 3 keeps sessions in a std::vector. A user-declared destructor in Session or any of its members removes the

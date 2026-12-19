@@ -8,22 +8,25 @@ permissions:
 
 env:
   BUILD_TYPE: Release
+  PYTHONUTF8: "1"
 
 jobs:
   build:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} (MCP ${{ matrix.mcp }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+        mcp: ${{ fromJSON((startsWith(github.ref, 'refs/heads/mcp/') || startsWith(github.head_ref, 'mcp/')) && '["ON","OFF"]' || '["ON"]') }}
         include:
           # Third-party libraries bundled from 3rdparty/
           - os: ubuntu-24.04
             configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
             build_args: --parallel 2
 
-          # The CPack target checks the install rules; the released zip comes from deploy_mandeye.bat in package.yml.
+          # The CPack target checks the install rules; the released zip comes from deploy_mandeye.bat below.
           - os: windows-latest
             configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
             build_args: --parallel 2 --target package
@@ -39,7 +42,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: true
+          fetch-depth: 0
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -52,27 +57,81 @@ jobs:
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install cmake opencv tbb
+        run: brew install cmake opencv tbb create-dmg
 
       - name: Set up build tools
         uses: ./.github/actions/setup-build-tools
 
+      - name: Install processing quality tools
+        if: runner.os == 'Linux' && matrix.mcp == 'ON'
+        run: |
+          sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18 libclang-rt-18-dev xvfb xauth libgl1-mesa-dri
+          python3 -m venv "$RUNNER_TEMP/processing-format"
+          "$RUNNER_TEMP/processing-format/bin/pip" install clang-format==21.1.8
+          echo "$RUNNER_TEMP/processing-format/bin" >> "$GITHUB_PATH"
+          clang++-18 --version
+          clang-tidy-18 --version
+
       # CMAKE_BUILD_TYPE for the single-config generators (Linux, macOS); --config and -C for Visual Studio (Windows)
+      # MCP ON gets the pinned Go toolchain and archive checksums from cmake/go.cmake.
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_TESTING=ON ${{ matrix.configure_args }}
+        run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DBUILD_WITH_UTILITY_APPLICATION=ON -DBUILD_TESTING=ON ${{ matrix.configure_args }} ${{ matrix.mcp == 'OFF' && '-DBUILD_WITH_MCP=OFF -DHDMAPPING_GO_EXECUTABLE=must-not-run-go' || '' }} -DHDMAPPING_MCP_QUALITY=${{ matrix.mcp }} ${{ runner.os == 'Linux' && matrix.mcp == 'ON' && '-DHDMAPPING_MCP_RACE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHDMAPPING_PROCESSING_TIDY=ON' || '' }}
+
+      - name: Check MCP quality
+        if: runner.os != 'Windows' && matrix.mcp == 'ON'
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --target mcp-check mcp-check-controls ${{ runner.os == 'Linux' && 'mcp-race' || '' }}
+
+      - name: Check Windows MCP quality and process lifecycle
+        if: runner.os == 'Windows' && matrix.mcp == 'ON'
+        shell: pwsh
+        run: ./scripts/check_mcp_windows.ps1 -BuildDir build -Config ${{ env.BUILD_TYPE }}
+
+      - name: Analyze processing targets and verify the quality gates
+        if: runner.os == 'Linux' && matrix.mcp == 'ON'
+        run: cmake --build build --target processing-tidy processing-check-controls
 
       - name: Build
         run: cmake --build build --config ${{ env.BUILD_TYPE }} ${{ matrix.build_args }}
 
+      # Windows MCP ON runs CTest and both relocation checks in check_mcp_windows.ps1 after deployment.
       - name: Test
+        if: runner.os != 'Windows' || matrix.mcp == 'OFF'
         working-directory: build
         run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
 
       - name: LIO trajectory regression
         id: lio
+        if: matrix.mcp == 'ON'
         uses: ./.github/actions/lio-regression
         with:
           build-dir: ${{ github.workspace }}/build
+
+      - name: Check live GUI state RPC
+        if: runner.os == 'Linux' && matrix.mcp == 'ON'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' python3 processing/tests/gui_state_process.py build/bin
+
+      - name: Check installed product relocation
+        if: runner.os != 'Windows' || matrix.mcp == 'OFF'
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check_mcp_install.py --build-dir build --config ${{ env.BUILD_TYPE }} --mcp ${{ matrix.mcp }}
+
+      - name: Verify ASan and UBSan
+        if: runner.os == 'Linux' && matrix.mcp == 'ON'
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DBUILD_WITH_MCP=ON -DBUILD_TESTING=ON -DHDMAPPING_PROCESSING_SANITIZER=address-undefined
+          cmake --build build-asan --target processing_runtime_test processing_snapshot_test processing_publication_test processing_state_test processing_step1_test processing_step2_registration_test processing_constraints_test processing_georeference_test processing_loop_candidates_test processing_segments_test processing_session_io_test processing_project_io_test processing_step3_test hdmapping_worker processing-check-controls --parallel 2
+          ctest --test-dir build-asan -L 'processing-(runtime|snapshot|publication|state|step1|step2-registration|constraints|georeference|loop-candidates|segments|session-io|project-io|step3|project-export)' --output-on-failure
+          printf '{"type":"describe"}\n' | build-asan/bin/hdmapping_worker
+
+      - name: Verify TSan separately
+        if: runner.os == 'Linux' && matrix.mcp == 'ON' && !cancelled()
+        run: |
+          # Follow synchronization in the native reader's oneTBB scheduler and
+          # in spdlog's lazy default logger initialization.
+          cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DBUILD_WITH_MCP=ON -DBUILD_TESTING=ON -DHDMAPPING_PROCESSING_SANITIZER=thread -DTBB_SANITIZE=thread -DSPDLOG_SANITIZE_THREAD=ON
+          cmake --build build-tsan --target processing_runtime_test processing_snapshot_test processing_publication_test processing_state_test processing_step1_test processing_step2_registration_test processing_constraints_test processing_georeference_test processing_loop_candidates_test processing_segments_test processing_session_io_test processing_project_io_test processing_step3_test processing-check-controls --parallel 2
+          ctest --test-dir build-tsan -L 'processing-(runtime|snapshot|publication|state|step1|step2-registration|constraints|georeference|loop-candidates|segments|session-io|project-io|step3|project-export)' --output-on-failure
 
       - name: Memcheck on CTest
         if: runner.os == 'Linux'
@@ -90,32 +149,77 @@ jobs:
           valgrind build/bin/lidar_odometry_step_1 "$sample"
           test -s "$sample/lio_result_0/session.mjs"
 
-      # package.yml makes the Windows zip and the macOS DMG from these files instead of building again.
-      # tar keeps the executable bits and symlinks that upload-artifact drops.
-      # On Windows the binaries are in build/bin/<config>, where deploy_mandeye.bat looks, and proj.db goes into the zip.
-      # On macOS the shared libraries built from 3rdparty/ (e.g. LASzip) stay where the binaries' rpaths point, inside
-      # the build tree; package.yml checks out to the same path, so the bundle script finds them there.
-      - name: Archive build output for packaging
+      # Relocation checks need the original CTest build tree and Go toolchain on this runner.
+      - name: Set version
+        if: matrix.package
+        shell: bash
+        run: echo "VERSION=$(git describe --tags --always)" >> "$GITHUB_ENV"
+
+      - name: Deploy mandeye package (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: deploy_mandeye.bat "${{ github.workspace }}\deploy\mandeye"
+
+      - name: Check deployed product relocation
+        if: runner.os == 'Windows' && matrix.mcp == 'OFF'
+        run: python scripts/check_mcp_install.py --build-dir build --config ${{ env.BUILD_TYPE }} --mcp ${{ matrix.mcp }} --package-dir deploy/mandeye --package-executable hdmapping_mcp.exe
+
+      - name: Check Windows MCP runtime and packages
+        if: runner.os == 'Windows' && matrix.mcp == 'ON'
+        shell: pwsh
+        run: ./scripts/check_mcp_windows.ps1 -BuildDir build -Config ${{ env.BUILD_TYPE }} -DeployDir deploy/mandeye
+
+      - name: Test macOS dependency relocation
+        if: runner.os == 'macOS'
+        run: bash macos_bundle_toolkit/test_dir_bundle.sh
+
+      - name: List built binaries (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          echo "Built binaries:"
+          find build/bin -type f -perm +111 2>/dev/null || true
+          ls -lh build/bin/
+
+      - name: Create App Bundle (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./macos_bundle_toolkit/create_dir_bundle.sh
+          test -x build/HDMapping/bin/mandeye_mission_recorder_calibration
+
+      - name: Check bundled product relocation
+        if: runner.os == 'macOS'
+        run: python3 scripts/check_mcp_install.py --build-dir build --config ${{ env.BUILD_TYPE }} --mcp ${{ matrix.mcp }} --package-dir build/HDMapping --package-executable bin/hdmapping_mcp
+
+      - name: Create DMG Package
+        if: runner.os == 'macOS'
+        run: |
+          ./macos_bundle_toolkit/create_dir_bundle_dmg.sh
+          mv build/HDMapping.dmg "build/HDMapping-${VERSION}.dmg"
+
+      - name: Check relocated product from the DMG
+        if: runner.os == 'macOS'
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach "build/HDMapping-${VERSION}.dmg" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
+          python3 scripts/check_mcp_install.py --build-dir build --config "${BUILD_TYPE}" \
+            --mcp ${{ matrix.mcp }} --package-dir "$mount_dir/HDMapping" --package-executable bin/hdmapping_mcp
+
+      - name: Archive verified packages
         if: matrix.package
         shell: bash
         run: |
-          files=(build/bin)
           if [ "$RUNNER_OS" = "Windows" ]; then
-            files+=(build/3rd_binary/PROJ/install_proj/share/proj/proj.db)
+            tar -cf build-output.tar deploy/mandeye deploy/*.zip
+          else
+            tar -cf build-output.tar "build/HDMapping-${VERSION}.dmg"
           fi
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            while IFS= read -r dylib; do
-              files+=("$dylib")
-            done < <(find build -name '*.dylib' -not -path 'build/bin/*')
-          fi
-          printf '%s\n' "${files[@]}"
-          tar -cf build-output.tar "${files[@]}"
 
-      - name: Upload build output for packaging
+      - name: Upload verified packages for publication
         if: matrix.package
         uses: actions/upload-artifact@v4
         with:
-          name: build-output-${{ runner.os }}
+          name: build-output-${{ runner.os }}-${{ matrix.mcp }}
           path: build-output.tar
           retention-days: 1
           if-no-files-found: error
