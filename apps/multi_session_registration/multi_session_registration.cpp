@@ -124,6 +124,7 @@ static const std::vector<ShortcutEntry> appShortcuts = { { "Normal keys", "A", "
                                                          { "", SHORTCUT_CTRL "+Z", "" },
                                                          { "", "Shift+Z", "" },
                                                          { "", "1-9", "" },
+                                                         { "", raylib_widgets::kSettingsShortcut, "Toggle Settings" },
                                                          { "Special keys", "Up arrow", "" },
                                                          { "", "Shift + up arrow", "" },
                                                          { "", SHORTCUT_CTRL " + up arrow", "" },
@@ -3448,6 +3449,9 @@ void display()
     if (IsFileDropped())
         loadDroppedFiles();
 
+    if (raylib_widgets::isSettingsShortcutPressed())
+        is_settings_gui = !is_settings_gui;
+
     // No synthetic key/modifier release after handling a shortcut here:
     // rlImGui only forwards modifier edges, so a faked Ctrl release is never
     // undone while Ctrl stays held, and the next key press falls through to
@@ -4259,7 +4263,7 @@ void display()
 
             ImGui::Separator();
 
-            ImGui::MenuItem("Settings", nullptr, &is_settings_gui);
+            ImGui::MenuItem("Settings", raylib_widgets::kSettingsShortcut, &is_settings_gui);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show power user settings window with more parameters");
 
