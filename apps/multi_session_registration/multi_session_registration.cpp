@@ -5,7 +5,6 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
-#include <string_view>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -193,6 +192,15 @@ double time_stamp_offset = 0.0;
 struct ProjectSettings
 {
     std::vector<std::string> session_file_names;
+    // ImGui IDs follow individual entries, including duplicate paths, through reordering.
+    std::vector<int> row_ids;
+    int next_row_id = 0;
+
+    void ensureRowIds()
+    {
+        while (row_ids.size() < session_file_names.size())
+            row_ids.push_back(next_row_id++);
+    }
 };
 
 // Project file opened or last saved; empty until then (Save project falls back to Save project as).
@@ -1814,6 +1822,7 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
         gizmo_all_sessions = false;
         resetLoopClosureSelection();
         _project_settings.session_file_names.clear();
+        _project_settings.row_ids.clear();
 
         std::cout << "Contained sessions:\n";
 
@@ -2128,15 +2137,19 @@ void finishLoadingSessions()
     std::vector<Session> sessions_reorder;
     sessions_reorder.reserve(sessions.size());
     std::vector<std::string> session_file_names_reordered;
+    project_settings.ensureRowIds();
+    std::vector<int> row_ids;
     std::map<int, int> map_reorder;
     for (size_t new_index = 0; new_index < order.size(); new_index++)
     {
         sessions_reorder.push_back(std::move(sessions[order[new_index]]));
         session_file_names_reordered.push_back(project_settings.session_file_names[order[new_index]]);
+        row_ids.push_back(project_settings.row_ids[order[new_index]]);
         map_reorder[static_cast<int>(order[new_index])] = static_cast<int>(new_index);
     }
     sessions = std::move(sessions_reorder);
     project_settings.session_file_names = session_file_names_reordered;
+    project_settings.row_ids = std::move(row_ids);
 
     for (auto& e : edges)
     {
@@ -2198,6 +2211,8 @@ void removeSessions(const std::vector<bool>& marked)
 
         std::cout << "Removing session: " << project_settings.session_file_names[idx] << std::endl;
         project_settings.session_file_names.erase(project_settings.session_file_names.begin() + idx);
+        if (idx < project_settings.row_ids.size())
+            project_settings.row_ids.erase(project_settings.row_ids.begin() + idx);
         if (idx < sessions.size())
             sessions.erase(sessions.begin() + idx);
     }
@@ -2647,12 +2662,11 @@ void settings_gui()
                 }
                 ImGui::TableHeadersRow();
 
-                std::map<std::string_view, int> occurrences;
+                project_settings.ensureRowIds();
                 for (size_t i = 0; i < project_settings.session_file_names.size(); ++i)
                 {
                     const auto& path = project_settings.session_file_names[i];
-                    ImGui::PushID(path.c_str());
-                    ImGui::PushID(occurrences[path]++);
+                    ImGui::PushID(project_settings.row_ids[i]);
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
                     const float width = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
@@ -2705,7 +2719,6 @@ void settings_gui()
                             std::copy_n(session.render_color, 3, pc.render_color);
                         }
                     }
-                    ImGui::PopID();
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
