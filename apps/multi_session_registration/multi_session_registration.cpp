@@ -165,6 +165,7 @@ int first_session_index = -1;
 int second_session_index = -1;
 double search_radius = 0.3;
 bool loaded_sessions = false;
+bool project_load_pending = false;
 bool optimized = false;
 bool gizmo_all_sessions = false;
 //!< Stashed Gizmo update when ImGuizmo::IsUsing(). index is sessionId
@@ -1809,6 +1810,8 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
         fs.close();
 
         loaded_sessions = false;
+        project_load_pending = true;
+        gizmo_all_sessions = false;
         resetLoopClosureSelection();
         _project_settings.session_file_names.clear();
 
@@ -1928,7 +1931,6 @@ void addSession()
     }
 }
 
-void appendSession(const std::string& ps);
 void finishLoadingSessions();
 void loadSessions();
 
@@ -2003,31 +2005,35 @@ void loadDroppedFiles()
     }
     setLocationHintFromFile(added.back());
 
-    if (loaded_sessions)
-    {
-        for (const auto& ps : added)
-            appendSession(ps);
-        finishLoadingSessions();
-    }
-    else
-    {
+    if (!loaded_sessions)
         time_stamp_offset = 0.0;
-        loadSessions();
-    }
+    loadSessions();
 }
 
-void appendSession(const std::string& ps)
+void loadSessions()
 {
+    if (project_load_pending)
     {
+        sessions.clear();
+        project_load_pending = false;
+    }
+    session_drag_preview_poses.clear();
+    sessions.resize(project_settings.session_file_names.size());
+    for (size_t i = 0; i < sessions.size(); ++i)
+    {
+        // Adding or retrying a session must keep the edited poses of the others.
+        if (!sessions[i].point_clouds_container.point_clouds.empty())
+            continue;
+
+        const auto& ps = project_settings.session_file_names[i];
         Session session;
         if (!session.load(ps, is_decimate, bucket_x, bucket_y, bucket_z, calculate_offset) ||
             session.point_clouds_container.point_clouds.empty())
         {
             // Keep the project slot so subsequent edge indices still refer to the right sessions.
-            auto& missing = sessions.emplace_back();
-            missing.session_file_name = ps;
-            missing.visible = false;
-            return;
+            sessions[i].session_file_name = ps;
+            sessions[i].visible = false;
+            continue;
         }
 
         // making sure irelevant session specific settings that could affect rendering are off
@@ -2047,14 +2053,15 @@ void appendSession(const std::string& ps)
         for (auto& pc : session.point_clouds_container.point_clouds)
             pc.point_size = point_size;
 
-        sessions.push_back(std::move(session));
+        sessions[i] = std::move(session);
     }
+    finishLoadingSessions();
 }
 
 static void updateLoadedSessions()
 {
     // Removing a pending addition can restore the loaded project without discarding edited poses.
-    loaded_sessions = !sessions.empty() &&
+    loaded_sessions = !project_load_pending && !sessions.empty() &&
         std::ranges::equal(
             sessions,
             project_settings.session_file_names,
@@ -2069,7 +2076,12 @@ static void updateLoadedSessions()
     for (size_t i = 0; i < sessions.size(); i++)
     {
         if (sessions[i].is_ground_truth)
+        {
+            // The Ground truth radio button selects the last marked session.
+            if (index_gt != -1)
+                sessions[index_gt].is_ground_truth = false;
             index_gt = static_cast<int>(i);
+        }
         if (sessions[i].is_gizmo)
             index_gizmo = static_cast<int>(i);
     }
@@ -2083,11 +2095,13 @@ static void updateVisibleSessions()
     for (size_t i = 0; i < sessions.size(); ++i)
         if (sessions[i].visible)
             visible_sessions.emplace(static_cast<int>(i));
+    const int previous_count = number_visible_sessions;
     number_visible_sessions = static_cast<int>(visible_sessions.size());
 
-    // A third session must not silently replace the target of an edge being picked.
+    // Adding a session must not silently replace either endpoint of a new edge.
     if (is_loop_closure_gui &&
-        (!loaded_sessions || number_visible_sessions == 0 || (!manipulate_active_edge && number_visible_sessions > 2)))
+        (!loaded_sessions || number_visible_sessions == 0 ||
+         (!manipulate_active_edge && (number_visible_sessions != previous_count || number_visible_sessions > 2))))
         resetLoopClosureSelection();
 
     // While editing an edge, setActiveEdge owns the order of its endpoints.
@@ -2162,16 +2176,6 @@ void finishLoadingSessions()
             }
         }
     }
-}
-
-void loadSessions()
-{
-    sessions.clear();
-    session_drag_preview_poses.clear();
-    for (const auto& ps : project_settings.session_file_names)
-        appendSession(ps);
-
-    finishLoadingSessions();
 }
 
 //! Removes the sessions marked in `marked` (indexed like project_settings.session_file_names). Edges to a
@@ -3294,7 +3298,7 @@ void display()
 
     ShowMainDockSpace();
 
-    if (!is_loop_closure_gui)
+    if (loaded_sessions && !is_loop_closure_gui)
     {
         Eigen::Affine3d prev_pose_manipulated = Eigen::Affine3d::Identity();
         Eigen::Affine3d prev_pose_after_gismo = Eigen::Affine3d::Identity();
@@ -3441,7 +3445,7 @@ void display()
             }
         }
     }
-    else // if (is_loop_closure_gui)
+    else if (is_loop_closure_gui)
     {
         // ImGuizmo -----------------------------------------------
         if (edge_gizmo && edges.size() > 0)
@@ -3517,7 +3521,7 @@ void display()
         measure_tool.open = !measure_tool.open;
 
     // Ctrl+G: bring the rotation center to the gizmo (session or edge gizmo, both kept in m_gizmo).
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false))
+    if (loaded_sessions && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false))
     {
         const bool session_gizmo_visible = std::any_of(
             sessions.begin(),
@@ -3643,7 +3647,7 @@ void display()
                     "the file is downsampled too.");
 
             ImGui::Separator();
-            if (ImGui::BeginMenu("Save all marked trajectories", sessions.size() > 0))
+            if (ImGui::BeginMenu("Save all marked trajectories", loaded_sessions && !sessions.empty()))
             {
                 if (ImGui::MenuItem("Save all as las/laz files"))
                 {
