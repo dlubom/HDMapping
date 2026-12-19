@@ -50,3 +50,22 @@ TEST_CASE("LAZ points round-trip through the Step 1 cache" * doctest::skip(input
                     std::equal(std::begin(a.rgb), std::end(a.rgb), std::begin(b.rgb)) && a.index_pose == b.index_pose && b.index_point == 0;
             }));
 }
+
+TEST_CASE("LAZ readers detect an incomplete calibration-room scan" * doctest::skip(input == nullptr))
+{
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto scan = std::filesystem::temp_directory_path() / ("truncated_" + std::to_string(tick) + ".laz");
+    REQUIRE(std::filesystem::copy_file(input, scan));
+    std::filesystem::resize_file(scan, std::filesystem::file_size(scan) / 2);
+
+    PointCloud cloud;
+    CHECK_FALSE(cloud.load_pc(scan.string(), false));
+    // Step 1 returns the prefix it could decode before the read error.
+    const auto points = load_point_cloud(scan.string(), false, 0, 10000, {});
+    std::filesystem::remove(scan);
+    CHECK_FALSE(points.empty());
+    CHECK(points.size() < 1'456'559);
+
+    PointCloud missing;
+    CHECK_FALSE(missing.load_pc(scan.string(), false));
+}

@@ -8,7 +8,6 @@ permissions:
 
 env:
   BUILD_TYPE: Release
-  EXTENDED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   build:
@@ -26,12 +25,8 @@ jobs:
             configure_args: -DHD_CPU_OPTIMIZATION=GENERIC
             build_args: --parallel 2
 
-          - &sanitizers
-            os: ubuntu-24.04
+          - os: ubuntu-24.04
             mode: sanitizers
-            configure_args: ""
-            build_args: ""
-            package: false
 
           # The CPack target checks the install rules; the released zip comes from deploy_mandeye.bat in package.yml.
           - os: windows-latest
@@ -45,13 +40,15 @@ jobs:
             build_args: --parallel $(sysctl -n hw.ncpu)
             package: true
 
-    steps: &build_steps
-      - name: Checkout
+    steps:
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Install dependencies (Linux)
+      - &linux
+        name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update --allow-releaseinfo-change
@@ -64,7 +61,8 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake opencv tbb
 
-      - name: Set up build tools
+      - &setup
+        name: Set up build tools
         uses: ./.github/actions/setup-build-tools
 
       # CMAKE_BUILD_TYPE for the single-config generators (Linux, macOS); --config and -C for Visual Studio (Windows)
@@ -88,8 +86,9 @@ jobs:
         with:
           build-dir: ${{ github.workspace }}/build
 
-      - name: Configure and build tests and Step 1 with ASan, UBSan and LSan
-        if: matrix.mode == 'sanitizers'
+      - &instrumented
+        name: Build tests and Step 1 with Clang sanitizers
+        if: matrix.mode == 'sanitizers' || matrix.mode == 'tsan'
         env:
           CC: clang-18
           CXX: clang++-18
@@ -102,13 +101,19 @@ jobs:
           } >> "$GITHUB_ENV"
           sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18
           flags="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          symbols=(__asan_init __ubsan_handle_type_mismatch __lsan_do_leak_check)
+          if [[ "${{ matrix.mode }}" == tsan ]]; then
+            flags="-fsanitize=thread -fno-omit-frame-pointer"
+            symbols=(__tsan_init)
+            echo "TSAN_OPTIONS=halt_on_error=1:exitcode=66" >> "$GITHUB_ENV"
+          fi
           cmake -B build -DBUILD_TESTING=ON -DBUILD_WITH_CLI_TOOLS=ON -DHD_CPU_OPTIMIZATION=GENERIC \
             -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG"
           cmake --build build --parallel 2 --target hdmapping_shared_tests hdmapping_core_tests \
             calib_core_tests lidar_odometry_step_1_tests hdmapping_rosbags_tests lidar_odometry_step_1
           nm build/bin/lidar_odometry_step_1 > "$RUNNER_TEMP/symbols"
-          for symbol in __asan_init __ubsan_handle_type_mismatch __lsan_do_leak_check; do
+          for symbol in "${symbols[@]}"; do
             grep -m1 "$symbol" "$RUNNER_TEMP/symbols"
           done
 
@@ -145,7 +150,7 @@ jobs:
           test -s "$RUNNER_TEMP/short/lio_result_0/session.mjs"
 
       - name: Build sanitized session and conversion tools
-        if: ${{ !cancelled() && env.EXTENDED == 'true' && matrix.mode == 'sanitizers' && steps.short.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.mode == 'sanitizers' && steps.short.outcome == 'success' }}
         id: tools
         run: |
           cmake --build build --parallel 2 --target multi_view_tls_registration_step_2 \
@@ -232,13 +237,57 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Release already runs all Memcheck scenarios on every PR and push to main.
   nightly:
-    if: github.event_name == 'schedule'
-    name: Ubuntu extended sanitizers
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Ubuntu extended ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - *sanitizers
-    runs-on: ${{ matrix.os }}
-    steps: *build_steps
+        mode: [sanitizers, memcheck, tsan]
+    steps:
+      - *checkout
+      - *linux
+      - *setup
+      - *instrumented
+      - name: Build Step 1 for Memcheck
+        if: matrix.mode == 'memcheck'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DHD_CPU_OPTIMIZATION=GENERIC
+          cmake --build build --parallel 2 --target lidar_odometry_step_1
+
+      - name: Prepare calibration-room
+        id: dataset
+        uses: ./.github/actions/lio-regression/calibration-room
+
+      - name: Run CTest under ThreadSanitizer
+        if: matrix.mode == 'tsan'
+        env:
+          HDMAPPING_TEST_LAZ: ${{ runner.temp }}/lio-run/calibration-room/trial-1/hdmapping-raw/lidar0000.laz
+        run: ctest --test-dir build -j2 --no-tests=error --output-on-failure
+
+      - name: Full Step 1 under ASan, UBSan and LSan
+        if: matrix.mode == 'sanitizers'
+        run: |
+          raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
+          build/bin/lidar_odometry_step_1 "$raw"
+          python3 scripts/lio_to_tum.py "$raw/lio_result_0" "$RUNNER_TEMP/full.tum"
+          awk 'NF != 8 || tolower($0) ~ /nan|inf/ {exit 1} END {if (NR != 76060) exit 1}' "$RUNNER_TEMP/full.tum"
+
+      - name: Step 1 on eight chunks under Memcheck or two under ThreadSanitizer
+        if: ${{ !cancelled() && steps.dataset.outcome == 'success' && matrix.mode != 'sanitizers' }}
+        run: |
+          raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
+          sample=$(mktemp -d)
+          chunks=2
+          launcher=()
+          if [[ "${{ matrix.mode }}" == memcheck ]]; then
+            chunks=8
+            launcher=(valgrind)
+          fi
+          for ((i=0; i<chunks; ++i)); do
+            printf -v n '%04d' "$i"
+            cp "$raw"/{imu"$n".csv,lidar"$n".{laz,sn},status"$n".json} "$sample/"
+          done
+          "${launcher[@]}" build/bin/lidar_odometry_step_1 "$sample"
+          test -s "$sample/lio_result_0/session.mjs"
