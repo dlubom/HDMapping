@@ -95,3 +95,14 @@ TEST_CASE("PointCloud::load_pc: LAS RGB loads as 0..1 and survives E57 export")
     std::filesystem::remove(las_path);
     std::filesystem::remove(e57_path);
 }
+
+TEST_CASE("PointCloud::load_pc rejects a truncated LAS point")
+{
+    const auto path = std::filesystem::temp_directory_path() / "hdmapping_truncated_point.las";
+    REQUIRE(write_rgb_las(path, { { 1, 2, 3 }, { 4, 5, 6 } }));
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+
+    PointCloud pc;
+    CHECK_FALSE(pc.load_pc(path.string(), false));
+    std::filesystem::remove(path);
+}
