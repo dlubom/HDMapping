@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 
 #include <imgui.h>
@@ -1786,6 +1787,31 @@ Eigen::Vector3d GLWidgetGetOGLPos(int x, int y, const ObservationPicking& observ
     return pos;
 }
 
+static void resetLoopClosureSelection()
+{
+    is_loop_closure_gui = false;
+    manipulate_active_edge = false;
+    edge_gizmo = false;
+    index_active_edge = -1;
+    edge_list_scrolled_to = -1;
+}
+
+static void updateVisibleSessions()
+{
+    visible_sessions.clear();
+    for (size_t i = 0; i < sessions.size(); ++i)
+        if (loaded_sessions && sessions[i].visible && !sessions[i].point_clouds_container.point_clouds.empty())
+            visible_sessions.emplace(static_cast<int>(i));
+    number_visible_sessions = static_cast<int>(visible_sessions.size());
+
+    // While editing an edge, setActiveEdge owns the order of its endpoints.
+    if (!manipulate_active_edge)
+    {
+        first_session_index = visible_sessions.empty() ? -1 : *visible_sessions.begin();
+        second_session_index = visible_sessions.empty() ? -1 : *visible_sessions.rbegin();
+    }
+}
+
 bool loadProject(const std::string& file_name, ProjectSettings& _project_settings)
 {
     std::cout << "Opening project file: '" << file_name << "'\n";
@@ -1853,6 +1879,8 @@ bool loadProject(const std::string& file_name, ProjectSettings& _project_setting
     SetWindowTitle(newTitle.c_str());
 
     loaded_sessions = false;
+    resetLoopClosureSelection();
+    updateVisibleSessions();
     time_stamp_offset = 0.0;
 
     return true;
@@ -2068,6 +2096,16 @@ void finishLoadingSessions()
         e.index_session_to = map_reorder[e.index_session_to];
     }
 
+    // A drop can reorder the sessions before loop_closure_gui() runs in this frame.
+    if (is_loop_closure_gui)
+    {
+        updateVisibleSessions();
+        if (manipulate_active_edge && canEdgeBeActivated(index_active_edge))
+            setActiveEdge(index_active_edge);
+        else
+            resetLoopClosureSelection();
+    }
+
     std::cout << "sessions reordered, ground truth should be in front" << std::endl;
     for (const auto& s : sessions)
     {
@@ -2140,11 +2178,7 @@ void removeSessions(const std::vector<bool>& marked)
     }
 
     // Edge editing holds edge and session indices; leave it rather than renumber them.
-    is_loop_closure_gui = false;
-    manipulate_active_edge = false;
-    edge_gizmo = false;
-    index_active_edge = -1;
-    edge_list_scrolled_to = -1;
+    resetLoopClosureSelection();
 
     // The ground truth and gizmo flags moved with their sessions; take the indices from them.
     index_gt = -1;
@@ -2683,29 +2717,6 @@ void settings_gui()
 
             if (project_settings.session_file_names.size() == sessions.size())
             {
-                number_visible_sessions = 0;
-
-                bool first_session_index_found = false;
-                visible_sessions = {};
-                for (size_t index = 0; index < sessions.size(); index++)
-                {
-                    if (sessions[index].visible)
-                    {
-                        visible_sessions.emplace(static_cast<int>(index));
-                        number_visible_sessions++;
-                        if (!first_session_index_found)
-                        {
-                            first_session_index = index;
-                            second_session_index = index;
-                            first_session_index_found = true;
-                        }
-                        else
-                        {
-                            second_session_index = index;
-                        }
-                    }
-                }
-
                 if (!is_loop_closure_gui)
                 {
                     static int nr_iter = 100;
@@ -2908,10 +2919,7 @@ void display()
                 int index_src = edges[index_active_edge].index_from;
                 int index_trg = edges[index_active_edge].index_to;
 
-                // The active edge's own sessions, not the first/second_session_index globals: those
-                // are re-synced every frame by settings_gui()'s visibility loop for the "pick two
-                // sessions for a new edge" UI, independent of which edge is active here, so they can
-                // (and do) drift from this edge's actual sessions and index into the wrong one.
+                // Draw the scans in the active edge's own sessions.
                 const int active_session_from = edges[index_active_edge].index_session_from;
                 const int active_session_to = edges[index_active_edge].index_session_to;
 
@@ -4443,6 +4451,11 @@ void display()
 
     if (is_settings_gui)
         settings_gui();
+
+    // The next frame needs current session indices even when Settings is hidden.
+    if (!loaded_sessions && is_loop_closure_gui)
+        resetLoopClosureSelection();
+    updateVisibleSessions();
 
     rlImGuiEnd();
 }
