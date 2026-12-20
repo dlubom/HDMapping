@@ -74,33 +74,50 @@ jobs:
         with:
           build-dir: ${{ github.workspace }}/build
 
-      - name: Memcheck on CTest
-        if: runner.os == 'Linux'
-        run: |
-          cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
-          ctest --test-dir build --no-tests=error --verbose
-
-      - name: Memcheck on two chunks of calibration-room
+      - name: Memcheck on CTest and Step 1 (two chunks of calibration-room)
         id: step1_memcheck
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.lio.outcome == 'success' }}
         timeout-minutes: 30
         run: |
+          cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
+          cmake --build build --target step3_session_test --parallel 2
           raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
           sample=$(mktemp -d)
           cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$sample/"
-          valgrind build/bin/lidar_odometry_step_1 "$sample"
+          valgrind build/bin/lidar_odometry_step_1 "$sample" &
+          step1=$!
+          ctest_status=0
+          ctest --test-dir build --no-tests=error --verbose || ctest_status=$?
+          wait "$step1"
+
+          # Keep checking the session if only CTest failed, while still failing this job.
           session="$sample/lio_result_0/session.mjs"
           test -s "$session"
           echo "session=$session" >> "$GITHUB_OUTPUT"
+          exit "$ctest_status"
 
-      - name: Memcheck on Step 2 session export
-        if: ${{ !cancelled() && steps.step1_memcheck.outcome == 'success' }}
+      - name: Memcheck on Step 2 export and Step 3 session alignment
+        if: ${{ !cancelled() && steps.step1_memcheck.outputs.session != '' }}
         timeout-minutes: 10
         env:
           SESSION: ${{ steps.step1_memcheck.outputs.session }}
         run: |
           out=$(mktemp -d)
-          valgrind build/bin/multi_view_tls_registration_step_2 "$SESSION" --export "$out"
+          # Step 3 rewrites the poses, so give it two private copies before Step 2 starts.
+          mkdir "$out/sessions"
+          cp -R "${SESSION%/*}" "$out/sessions/first"
+          cp -R "${SESSION%/*}" "$out/sessions/second"
+          # Each MRP scan has a name and a 4x4 matrix. Shift the second session by 10 m in X.
+          awk 'BEGIN {OFMT="%.17g"} NR % 5 == 3 {$4 += 10} 1' \
+            "$out/sessions/first/session_poses.mrp" > "$out/sessions/second/session_poses.mrp"
+
+          valgrind build/bin/step3_session_test "$out"/sessions/{first,second}/session.mjs &
+          step3=$!
+          step2_status=0
+          valgrind build/bin/multi_view_tls_registration_step_2 "$SESSION" --export "$out" || step2_status=$?
+          wait "$step3"
+          if (( step2_status )); then exit "$step2_status"; fi
+
           test -s "$out/all_step_2.laz"
           # Step 1 writes a header per scan. Step 2 exports all poses without a header.
           expected=$(awk 'FNR > 1 && NF {n++} END {print n+0}' "${SESSION%/*}"/trajectory_lio_*.csv)
@@ -110,6 +127,23 @@ jobs:
               print NR, "poses, expected", expected, "invalid rows", bad+0
               exit (!expected || NR != expected || bad)
             }' "$out/trajectories.csv"
+
+          # Both aligned trajectories must match the original Step 1 poses.
+          python3 scripts/lio_to_tum.py "${SESSION%/*}" "$out/reference.tum"
+          for trajectory in "$out"/tum/{first,second}_trajectory_tum.txt; do
+            python3 - "$trajectory" "$expected" <<'PY'
+          import math, sys
+          with open(sys.argv[1]) as f:
+              rows = f.readlines()
+          if len(rows) != int(sys.argv[2]):
+              sys.exit(f"{sys.argv[1]}: expected {sys.argv[2]} poses, got {len(rows)}")
+          for i, row in enumerate(rows, 1):
+              pose = list(map(float, row.split()))
+              if len(pose) != 8 or not all(map(math.isfinite, pose)) or abs(math.hypot(*pose[4:]) - 1) > 1e-4:
+                  sys.exit(f"{sys.argv[1]}:{i}: invalid TUM pose")
+          PY
+            python3 scripts/lio_ate.py "$out/reference.tum" "$trajectory"
+          done
 
       # package.yml makes the Windows zip and the macOS DMG from these files instead of building again.
       # tar keeps the executable bits and symlinks that upload-artifact drops.
