@@ -79,8 +79,9 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.lio.outcome == 'success' }}
         timeout-minutes: 30
         run: |
-          cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
+          # Build before reconfiguring CTest so we can reuse the existing oneTBB and core objects.
           cmake --build build --target step3_session_test --parallel 2
+          cmake -B build -DCMAKE_TEST_LAUNCHER=valgrind
           raw="$RUNNER_TEMP/lio-run/calibration-room/trial-1/hdmapping-raw"
           sample=$(mktemp -d)
           cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$sample/"
