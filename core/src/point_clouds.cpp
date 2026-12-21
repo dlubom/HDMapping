@@ -8,6 +8,7 @@
 #endif
 
 #include <laszip/laszip_api.h>
+#include <map>
 #include <spdlog/spdlog.h>
 
 inline void split(std::string& str, char delim, std::vector<std::string>& out)
@@ -127,95 +128,92 @@ bool PointClouds::load(
     return true;
 }
 
+namespace
+{
+    // A RESSO record starts with the entire scan name on its own line, including any spaces.
+    bool read_session_pose(std::istream& input, std::string& name, Eigen::Affine3d& pose)
+    {
+        if (!std::getline(input, name))
+            return false;
+        if (!name.empty() && name.back() == '\r')
+            name.pop_back();
+        if (name.empty())
+            return false;
+
+        pose.setIdentity();
+        std::string line;
+        for (int row = 0; row < 3; ++row)
+        {
+            if (!std::getline(input, line))
+                return false;
+            std::istringstream values(line);
+            if (!(values >> pose(row, 0) >> pose(row, 1) >> pose(row, 2) >> pose(row, 3)))
+                return false;
+        }
+        // The last row is implicit in an affine transform.
+        return static_cast<bool>(std::getline(input, line));
+    }
+
+    // Match the complete file before changing any scan. The pose order can differ from the session order.
+    bool read_session_poses(const std::string& path, const std::vector<PointCloud>& scans, std::vector<Eigen::Affine3d>& poses)
+    {
+        std::ifstream input(path);
+        std::string line;
+        size_t count = 0;
+        if (!std::getline(input, line) || !(std::istringstream(line) >> count) || count != scans.size())
+        {
+            std::cerr << "Cannot read expected scan count " << scans.size() << " from '" << path << "'" << std::endl;
+            return false;
+        }
+
+        // Different directories can contain scans with the same basename. Preserve their file order.
+        std::multimap<std::string, Eigen::Affine3d> by_name;
+        for (size_t i = 0; i < count; ++i)
+        {
+            std::string name;
+            Eigen::Affine3d pose;
+            if (!read_session_pose(input, name, pose))
+            {
+                std::cerr << "Incomplete pose " << i << " in '" << path << "'" << std::endl;
+                return false;
+            }
+            by_name.emplace(name, pose);
+        }
+
+        poses.reserve(count);
+        for (const auto& scan : scans)
+        {
+            const auto name = std::filesystem::path(scan.file_name).filename().string();
+            const auto [it, end] = by_name.equal_range(name);
+            if (it == end)
+            {
+                std::cerr << "Missing pose for '" << name << "' in '" << path << "'" << std::endl;
+                return false;
+            }
+            poses.push_back(it->second);
+            by_name.erase(it);
+        }
+        return true;
+    }
+} // namespace
+
 bool PointClouds::update_poses_from_RESSO(const std::string& folder_with_point_clouds, const std::string& poses_file_name)
 {
-    std::ifstream infile(poses_file_name);
-    if (!infile.good())
-    {
-        std::cout << "problem with file: '" << poses_file_name << "' (!infile.good())" << std::endl;
+    std::vector<Eigen::Affine3d> poses;
+    if (!read_session_poses(poses_file_name, point_clouds, poses))
         return false;
-    }
-    std::string line;
-    std::getline(infile, line);
-    std::istringstream iss(line);
 
-    int num_scans = 0;
-    iss >> num_scans;
-
-    std::cout << "number of scans: " << num_scans << std::endl;
-
-    std::vector<PointCloud> pcs;
-
-    for (size_t i = 0; i < num_scans; i++)
+    for (size_t i = 0; i < point_clouds.size(); ++i)
     {
-        std::getline(infile, line);
-        std::istringstream iss(line);
-        std::string point_cloud_file_name;
-        iss >> point_cloud_file_name;
-
-        double r11, r12, r13, r21, r22, r23, r31, r32, r33;
-        double t14, t24, t34;
-
-        std::getline(infile, line);
-        std::istringstream iss1(line);
-        iss1 >> r11 >> r12 >> r13 >> t14;
-
-        std::getline(infile, line);
-        std::istringstream iss2(line);
-        iss2 >> r21 >> r22 >> r23 >> t24;
-
-        std::getline(infile, line);
-        std::istringstream iss3(line);
-        iss3 >> r31 >> r32 >> r33 >> t34;
-
-        std::getline(infile, line);
-
-        PointCloud pc;
-        pc.file_name = point_cloud_file_name;
-        pc.m_pose = Eigen::Affine3d::Identity();
-        pc.m_pose(0, 0) = r11;
-        pc.m_pose(0, 1) = r12;
-        pc.m_pose(0, 2) = r13;
-        pc.m_pose(1, 0) = r21;
-        pc.m_pose(1, 1) = r22;
-        pc.m_pose(1, 2) = r23;
-        pc.m_pose(2, 0) = r31;
-        pc.m_pose(2, 1) = r32;
-        pc.m_pose(2, 2) = r33;
-        pc.m_pose(0, 3) = t14;
-        pc.m_pose(1, 3) = t24;
-        pc.m_pose(2, 3) = t34;
-
-        pcs.push_back(pc);
-    }
-    infile.close();
-
-    if (point_clouds.size() == pcs.size())
-    {
-        for (int i = 0; i < point_clouds.size(); i++)
-        {
-            for (int j = 0; j < pcs.size(); j++)
-            {
-                if (std::filesystem::path(point_clouds[i].file_name).filename().string() == pcs[j].file_name)
-                {
-                    point_clouds[i].m_pose = pcs[j].m_pose;
-                    point_clouds[i].pose = pose_tait_bryan_from_affine_matrix(point_clouds[i].m_pose);
-                    point_clouds[i].gui_translation[0] = point_clouds[i].pose.px;
-                    point_clouds[i].gui_translation[1] = point_clouds[i].pose.py;
-                    point_clouds[i].gui_translation[2] = point_clouds[i].pose.pz;
-                    point_clouds[i].gui_rotation[0] = rad2deg(point_clouds[i].pose.om);
-                    point_clouds[i].gui_rotation[1] = rad2deg(point_clouds[i].pose.fi);
-                    point_clouds[i].gui_rotation[2] = rad2deg(point_clouds[i].pose.ka);
-                }
-            }
-        }
-    }
-    else
-    {
-        std::cout << "PROBLEM point_clouds.size() != pcs.size()" << std::endl;
-        std::cout << "point_clouds.size() " << point_clouds.size() << std::endl;
-        std::cout << "poses.size() " << pcs.size() << std::endl;
-        return false;
+        auto& pc = point_clouds[i];
+        pc.m_pose = poses[i];
+        pc.pose = pose_tait_bryan_from_affine_matrix(pc.m_pose);
+        pc.gui_translation[0] = pc.pose.px;
+        pc.gui_translation[1] = pc.pose.py;
+        pc.gui_translation[2] = pc.pose.pz;
+        pc.gui_rotation[0] = rad2deg(pc.pose.om);
+        pc.gui_rotation[1] = rad2deg(pc.pose.fi);
+        pc.gui_rotation[2] = rad2deg(pc.pose.ka);
     }
     return true;
 }
@@ -320,80 +318,12 @@ bool PointClouds::update_poses_from_RESSO_inverse(const std::string& folder_with
 
 bool PointClouds::update_initial_poses_from_RESSO(const std::string& folder_with_point_clouds, const std::string& poses_file_name)
 {
-    std::ifstream infile(poses_file_name);
-    if (!infile.good())
-    {
-        std::cout << "problem with file: '" << poses_file_name << "'" << std::endl;
+    std::vector<Eigen::Affine3d> poses;
+    if (!read_session_poses(poses_file_name, point_clouds, poses))
         return false;
-    }
-    std::string line;
-    std::getline(infile, line);
-    std::istringstream iss(line);
 
-    int num_scans = 0;
-    iss >> num_scans;
-
-    std::cout << "number of scans: " << num_scans << std::endl;
-
-    std::vector<PointCloud> pcs;
-
-    for (size_t i = 0; i < num_scans; i++)
-    {
-        std::getline(infile, line);
-        std::istringstream iss(line);
-        std::string point_cloud_file_name;
-        iss >> point_cloud_file_name;
-
-        double r11, r12, r13, r21, r22, r23, r31, r32, r33;
-        double t14, t24, t34;
-
-        std::getline(infile, line);
-        std::istringstream iss1(line);
-        iss1 >> r11 >> r12 >> r13 >> t14;
-
-        std::getline(infile, line);
-        std::istringstream iss2(line);
-        iss2 >> r21 >> r22 >> r23 >> t24;
-
-        std::getline(infile, line);
-        std::istringstream iss3(line);
-        iss3 >> r31 >> r32 >> r33 >> t34;
-
-        std::getline(infile, line);
-
-        PointCloud pc;
-        pc.file_name = point_cloud_file_name;
-        pc.m_initial_pose = Eigen::Affine3d::Identity();
-        pc.m_initial_pose(0, 0) = r11;
-        pc.m_initial_pose(0, 1) = r12;
-        pc.m_initial_pose(0, 2) = r13;
-        pc.m_initial_pose(1, 0) = r21;
-        pc.m_initial_pose(1, 1) = r22;
-        pc.m_initial_pose(1, 2) = r23;
-        pc.m_initial_pose(2, 0) = r31;
-        pc.m_initial_pose(2, 1) = r32;
-        pc.m_initial_pose(2, 2) = r33;
-        pc.m_initial_pose(0, 3) = t14;
-        pc.m_initial_pose(1, 3) = t24;
-        pc.m_initial_pose(2, 3) = t34;
-        // pc.m_initial_pose = pc.m_pose;
-        pcs.push_back(pc);
-    }
-    infile.close();
-
-    if (point_clouds.size() == pcs.size())
-    {
-        for (int i = 0; i < point_clouds.size(); i++)
-        {
-            for (int j = 0; j < pcs.size(); j++)
-            {
-                if (std::filesystem::path(point_clouds[i].file_name).filename().string() == pcs[j].file_name)
-                {
-                    point_clouds[i].m_initial_pose = pcs[j].m_initial_pose;
-                }
-            }
-        }
-    }
+    for (size_t i = 0; i < point_clouds.size(); ++i)
+        point_clouds[i].m_initial_pose = poses[i];
     return true;
 }
 

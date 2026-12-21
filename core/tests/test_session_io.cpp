@@ -149,6 +149,11 @@ TEST_CASE_FIXTURE(SessionFiles, "Session I/O rejects incomplete inputs and can r
     {
         std::ofstream(initial) << "1\nscan_0.las\n1 0 0 1\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
     }
+    SUBCASE("same count but a different scan")
+    {
+        std::ofstream(current) << "2\nscan_0.las\n1 0 0 1\n0 1 0 0\n0 0 1 0\n0 0 0 1\n"
+                               << "other.laz\n1 0 0 2\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
+    }
 
     Session loaded;
     CHECK_FALSE(load(loaded));
