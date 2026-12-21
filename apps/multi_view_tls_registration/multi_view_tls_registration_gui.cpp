@@ -47,6 +47,7 @@
 #include <Core/observation_picking.h>
 #include <Core/pfd_wrapper.hpp>
 #include <Core/pose_graph_slam.h>
+#include <Core/processing_activity.h>
 #include <Core/raylib_render.hpp>
 #include <Core/registration_plane_feature.h>
 #include <Core/session.h>
@@ -950,6 +951,7 @@ static const std::vector<ShortcutEntry> appShortcuts = {
     { "", SHORTCUT_CTRL "+Z", "" },
     { "", "Shift+Z", "Lock Z" },
     { "", "1-9", "point size" },
+    { "", raylib_widgets::kSettingsShortcut, "Toggle Settings" },
     { "Special keys", "Up arrow", "" },
     { "", "Shift + up arrow", "camera translate Up" },
     { "", SHORTCUT_CTRL " + up arrow", "" },
@@ -5695,6 +5697,9 @@ void display()
             point_cloud.point_size = app_state.point_size;
     }
 
+    if (raylib_widgets::isSettingsShortcutPressed())
+        is_settings_gui = !is_settings_gui;
+
     // No synthetic key/Ctrl release after handling a shortcut here: rlImGui
     // only forwards modifier edges, so a faked Ctrl release is never undone
     // while Ctrl stays held, and the next key press falls through to the
@@ -6902,7 +6907,7 @@ void display()
 
             ImGui::Separator();
 
-            ImGui::MenuItem("Settings", nullptr, &is_settings_gui);
+            ImGui::MenuItem("Settings", raylib_widgets::kSettingsShortcut, &is_settings_gui);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show power user settings window with more parameters");
 
@@ -7652,6 +7657,7 @@ int main(int argc, char* argv[])
         // search for available geoid models in the system and populate the menu
         geoids = GNSS::get_available_geoids();
 
+        [[maybe_unused]] ProcessingActivity activity;
         initGL(&argc, argv, winTitle, display, mouse);
 
         if (argc > 1)
