@@ -11,6 +11,7 @@ add_executable(hdmapping_core_tests
     test_intermediate_points_cache.cpp
     test_kml_placemarks.cpp
     test_point_cloud_las_colors.cpp
+    test_session_io.cpp
 )
 
 target_include_directories(hdmapping_core_tests PRIVATE
