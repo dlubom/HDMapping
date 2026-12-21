@@ -25,6 +25,19 @@ inline void split(std::string& str, char delim, std::vector<std::string>& out)
     }
 }
 
+namespace
+{
+    // RESSO stores the scan name on its own line. Keep spaces and strip the CR from Windows line endings.
+    std::string read_resso_scan_name(std::istream& input)
+    {
+        std::string name;
+        std::getline(input, name);
+        if (!name.empty() && name.back() == '\r')
+            name.pop_back();
+        return name;
+    }
+} // namespace
+
 bool PointClouds::load(
     const std::string& folder_with_point_clouds,
     const std::string& poses_file_name,
@@ -55,10 +68,7 @@ bool PointClouds::load(
 
     for (size_t i = 0; i < num_scans; i++)
     {
-        std::getline(infile, line);
-        std::istringstream iss(line);
-        std::string point_cloud_file_name;
-        iss >> point_cloud_file_name;
+        const auto point_cloud_file_name = read_resso_scan_name(infile);
 
         double r11, r12, r13, r21, r22, r23, r31, r32, r33;
         double t14, t24, t34;
@@ -132,13 +142,9 @@ bool PointClouds::load(
 
 namespace
 {
-    // A RESSO record starts with the entire scan name on its own line, including any spaces.
     bool read_session_pose(std::istream& input, std::string& name, Eigen::Affine3d& pose)
     {
-        if (!std::getline(input, name))
-            return false;
-        if (!name.empty() && name.back() == '\r')
-            name.pop_back();
+        name = read_resso_scan_name(input);
         if (name.empty())
             return false;
 
@@ -241,10 +247,7 @@ bool PointClouds::update_poses_from_RESSO_inverse(const std::string& folder_with
 
     for (size_t i = 0; i < num_scans; i++)
     {
-        std::getline(infile, line);
-        std::istringstream iss(line);
-        std::string point_cloud_file_name;
-        iss >> point_cloud_file_name;
+        const auto point_cloud_file_name = read_resso_scan_name(infile);
 
         double r11, r12, r13, r21, r22, r23, r31, r32, r33;
         double t14, t24, t34;
