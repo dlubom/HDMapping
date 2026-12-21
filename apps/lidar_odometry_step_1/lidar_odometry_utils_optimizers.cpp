@@ -2268,7 +2268,7 @@ bool process_worker_step_update_rgd_after(
         {
             acc_distance = 0;
             std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
-            // the upstream decimate() below discards its result: the buffer is never decimated, so neither is this
+            // the buffer is not decimated at a reset, in memory or spilled
             const Eigen::Vector3d viewport = worker_data.intermediate_trajectory[0].translation();
             ++params.buckets_indoor_revision;
             ++params.buckets_outdoor_revision;
@@ -2291,19 +2291,11 @@ bool process_worker_step_update_rgd_after(
                 });
             return true;
         }
-        std::vector<Point3Di> points_global_new;
-        points_global_new.reserve(points_global.size() / 2 + 1);
-        for (int k = points_global.size() / 2; k < points_global.size(); k++)
-            points_global_new.emplace_back(points_global[k]);
+        // keep the second half, in place: no second buffer at the reset, and the capacity kept means refilling up to the
+        // previous size does not reallocate
+        points_global.erase(points_global.begin(), points_global.begin() + points_global.size() / 2);
 
         acc_distance = 0;
-        points_global = std::move(points_global_new);
-
-        // decimate
-        if (params.decimation > 0)
-        {
-            decimate(points_global, params.decimation, params.decimation, params.decimation);
-        }
 
         if (params.ablation_study_use_hierarchical_rgd)
         {
