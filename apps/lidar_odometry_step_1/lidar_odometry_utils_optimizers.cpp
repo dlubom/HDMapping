@@ -36,11 +36,6 @@ namespace
             AtPBndt.block<6, 1>(c, 0) -= block.AtPBndtBlocksToSum;
         }
     }
-
-    inline int normal_vector_bucket_index(double x, double y, double z)
-    {
-        return static_cast<int>((x + 1.0) * 0.5 * 100.0 + (y + 1.0) * 0.5 * 100.0 * 100.0 + (z + 1.0) * 0.5 * 100.0 * 100.0 * 100.0);
-    }
 } // namespace
 
 void optimize_sf2(
@@ -1093,7 +1088,8 @@ void optimize_lidar_odometry(
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
     const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor)
+    const std::vector<double>& table_buckets_nv_outdoor,
+    LidarOdometryHessianChunks& hessian_chunks)
 {
     HDMAP_ZONE_SCOPE("optimize_lidar_odometry");
     HDMAP_ZONE_BEGIN(pre_hessian, "pre_hessian");
@@ -1143,8 +1139,8 @@ void optimize_lidar_odometry(
 
     // Per-chunk per-pose accumulators: chunk_AtPA[chunk][pose]
     HDMAP_ZONE_BEGIN(hessian_alloc, "hessian_alloc");
-    static std::vector<std::vector<Mat6x6>> chunk_AtPA;
-    static std::vector<std::vector<Vec6x1>> chunk_AtPB;
+    std::vector<std::vector<Mat6x6>>& chunk_AtPA = hessian_chunks.AtPA;
+    std::vector<std::vector<Vec6x1>>& chunk_AtPB = hessian_chunks.AtPB;
     chunk_AtPA.resize(num_chunks);
     chunk_AtPB.resize(num_chunks);
     for (size_t c = 0; c < num_chunks; ++c)
@@ -1609,8 +1605,14 @@ bool initialize_lidar_odometry(
         for (int i = 0; i < pp.size(); i++)
             pp[i].point = params.m_g * pp[i].point;
 
-        // params.buckets_indoor.clear();
-        // params.buckets_outdoor.clear();
+        if (params.reference_points.empty()) // the map of a previous run in this process; a loaded reference map stays
+        {
+            std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
+            ++params.buckets_indoor_revision;
+            ++params.buckets_outdoor_revision;
+            params.buckets_indoor.clear();
+            params.buckets_outdoor.clear();
+        }
         if (params.ablation_study_use_hierarchical_rgd)
         {
             std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
@@ -2017,7 +2019,8 @@ bool process_worker_step_lidar_odometry_core(
     std::vector<Point3Di>& intermediate_points,
     int& iter_end,
     double& delta,
-    double& lm_factor)
+    double& lm_factor,
+    LidarOdometryHessianChunks& hessian_chunks)
 {
     spdlog::stopwatch stopwatch_realtime;
 
@@ -2207,7 +2210,8 @@ bool process_worker_step_lidar_odometry_core(
             delta,
             params.convergence_delta_threshold_outer_rgd,
             table_buckets_nv_indoor,
-            table_buckets_nv_outdoor);
+            table_buckets_nv_outdoor,
+            hessian_chunks);
         if (delta < params.convergence_delta_threshold)
         {
             // spdlog::info("finished at iteration {}/{}", iter + 1, params.nr_iter);
@@ -2245,7 +2249,8 @@ bool process_worker_step_update_rgd_after(
     std::vector<Point3Di>& points_global,
     WorkerData& worker_data,
     LookupStats& lookup_stats,
-    std::vector<Point3Di>& intermediate_points)
+    std::vector<Point3Di>& intermediate_points,
+    std::optional<Eigen::Affine3d>& last_map_update_pose)
 {
     if (acc_distance > params.sliding_window_trajectory_length_threshold)
     {
@@ -2264,7 +2269,7 @@ bool process_worker_step_update_rgd_after(
         {
             acc_distance = 0;
             std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
-            // the upstream decimate() below discards its result: the buffer is never decimated, so neither is this
+            // the buffer is not decimated at a reset, in memory or spilled
             const Eigen::Vector3d viewport = worker_data.intermediate_trajectory[0].translation();
             ++params.buckets_indoor_revision;
             ++params.buckets_outdoor_revision;
@@ -2287,19 +2292,11 @@ bool process_worker_step_update_rgd_after(
                 });
             return true;
         }
-        std::vector<Point3Di> points_global_new;
-        points_global_new.reserve(points_global.size() / 2 + 1);
-        for (int k = points_global.size() / 2; k < points_global.size(); k++)
-            points_global_new.emplace_back(points_global[k]);
+        // keep the second half, in place: no second buffer at the reset, and the capacity kept means refilling up to the
+        // previous size does not reallocate
+        points_global.erase(points_global.begin(), points_global.begin() + points_global.size() / 2);
 
         acc_distance = 0;
-        points_global = std::move(points_global_new);
-
-        // decimate
-        if (params.decimation > 0)
-        {
-            decimate(points_global, params.decimation, params.decimation, params.decimation);
-        }
 
         if (params.ablation_study_use_hierarchical_rgd)
         {
@@ -2346,11 +2343,13 @@ bool process_worker_step_update_rgd_after(
         {
             std::scoped_lock lock(params.mutex_buckets_indoor, params.mutex_buckets_outdoor);
 
-            static Eigen::Affine3d last_m = worker_data.intermediate_trajectory.back();
+            // the run's first update here starts the comparison and, with no change yet, is skipped
+            if (!last_map_update_pose)
+                last_map_update_pose = worker_data.intermediate_trajectory.back();
 
             Eigen::Affine3d current_m = worker_data.intermediate_trajectory.back();
 
-            double translation_change = (current_m.translation() - last_m.translation()).norm();
+            double translation_change = (current_m.translation() - last_map_update_pose->translation()).norm();
 
             // std::cout << "translation_change: " << translation_change << std::endl;
             if (translation_change < params.in_out_params_indoor.resolution_X * 0.5)
@@ -2382,7 +2381,7 @@ bool process_worker_step_update_rgd_after(
                 params.buckets_outdoor,
                 lookup_stats);
 
-            last_m = worker_data.intermediate_trajectory.back();
+            last_map_update_pose = worker_data.intermediate_trajectory.back();
         }
         else
         {
@@ -2455,7 +2454,10 @@ static bool compute_step_2_impl(
     double total_optimization_time_seconds = 0.0;
     LookupStats lookup_stats;
     std::vector<Point3Di> points_global;
+    std::optional<Eigen::Affine3d> last_map_update_pose;
+    LidarOdometryHessianChunks hessian_chunks;
     PointsGlobalSpill spill(params); // a spill directory set: points_global lives in this call's file, removed at the end
+    params.consecutive_distance = 0.0; // summed over this run only
 
     spdlog::stopwatch stopwatch_worker;
     if (initialize_lidar_odometry(worker_data, params, ts_failure, loProgress, pause, debugMsg, lookup_stats))
@@ -2464,10 +2466,9 @@ static bool compute_step_2_impl(
             params.publish_processing_head(worker_data.front().intermediate_trajectory.front().translation());
         if (params.publish_trajectory)
             params.publish_trajectory(worker_data, true);
-        // the cache file of node i + 1 is read while node i is optimized
         NodeCachePrefetcher prefetcher;
         if (!worker_data.empty())
-            prefetcher.request(worker_data[0].intermediate_points_cache_file_name.string());
+            prefetcher.request(worker_data[0]);
         for (int i = 0; i < worker_data.size(); i++)
         {
             HDMAP_ZONE_BEGIN(before_iter, "before_iterations");
@@ -2475,12 +2476,19 @@ static bool compute_step_2_impl(
             std::vector<Point3Di> intermediate_points;
             // = worker_data[i].load_points(worker_data[i].intermediate_points_cache_file_name);
 
-            // time spent waiting for the read, not the read itself
             spdlog::stopwatch stopwatch_worker_load_vector_data;
-            prefetcher.take(intermediate_points);
+            if (!prefetcher.take(intermediate_points))
+            {
+                const std::string error = intermediate_points_error(worker_data[i]);
+                spdlog::error("{}", error);
+                if (params.run_report)
+                    params.run_report->fail(error);
+                HDMAP_ZONE_END(before_iter);
+                return false;
+            }
             const double elapsed_seconds_load_vector_data = stopwatch_worker_load_vector_data.elapsed().count();
             if (i + 1 < worker_data.size())
-                prefetcher.request(worker_data[i + 1].intermediate_points_cache_file_name.string());
+                prefetcher.request(worker_data[i + 1]);
 
             if (pause)
             {
@@ -2583,7 +2591,8 @@ static bool compute_step_2_impl(
                     intermediate_points,
                     iter_end,
                     delta,
-                    lm_factor);
+                    lm_factor,
+                    hessian_chunks);
                 elapsed_seconds_process_worker_step_lidar_odometry_core =
                     stopwatch_worker_process_worker_step_lidar_odometry_core.elapsed().count();
             }
@@ -2669,18 +2678,57 @@ static bool compute_step_2_impl(
             }
 
             HDMAP_ZONE_BEGIN(propagate_traj, "propagate_trajectory");
-            for (int j = i + 1; j < worker_data.size(); j++)
+            // Each later node is re-anchored: its first pose becomes the last pose of the node before it, and its other
+            // poses keep their poses relative to the first. Both branches below compute the same expressions on the same
+            // values in the same order, so the result does not depend on useMultithread; keep them that way.
+            if (params.useMultithread)
             {
-                Eigen::Affine3d m_last = worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
-                auto tmp = worker_data[j].intermediate_trajectory;
-
-                worker_data[j].intermediate_trajectory[0] = m_last;
-
-                for (int k = 1; k < tmp.size(); k++)
+                // The increments poses[k - 1].inverse() * poses[k] depend only on the node's own poses, so they are
+                // computed in place, in parallel over the nodes; within a node from the back, so that poses[k - 1] is
+                // still a pose when poses[k] is replaced. Until the chain below has run, the later nodes hold
+                // increments, not poses.
+                const size_t first = static_cast<size_t>(i) + 1;
+                const size_t end = worker_data.size();
+                auto to_increments = [&worker_data](size_t j)
                 {
-                    Eigen::Affine3d m_update = tmp[k - 1].inverse() * tmp[k];
-                    m_last = m_last * m_update;
-                    worker_data[j].intermediate_trajectory[k] = m_last;
+                    std::vector<Eigen::Affine3d>& poses = worker_data[j].intermediate_trajectory;
+                    for (size_t k = poses.size(); k-- > 1;)
+                        poses[k] = poses[k - 1].inverse() * poses[k];
+                };
+                tbb::parallel_for(first, end, to_increments);
+                for (size_t j = first; j < end; ++j)
+                {
+                    Eigen::Affine3d m_last =
+                        worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
+                    std::vector<Eigen::Affine3d>& poses = worker_data[j].intermediate_trajectory;
+
+                    poses[0] = m_last;
+
+                    for (size_t k = 1; k < poses.size(); ++k)
+                    {
+                        m_last = m_last * poses[k];
+                        poses[k] = m_last;
+                    }
+                }
+            }
+            else
+            {
+                // On one thread the original loop is kept: it goes over the later nodes once, the branch above twice,
+                // and is faster there.
+                for (int j = i + 1; j < worker_data.size(); j++)
+                {
+                    Eigen::Affine3d m_last =
+                        worker_data[j - 1].intermediate_trajectory[worker_data[j - 1].intermediate_trajectory.size() - 1];
+                    auto tmp = worker_data[j].intermediate_trajectory;
+
+                    worker_data[j].intermediate_trajectory[0] = m_last;
+
+                    for (int k = 1; k < tmp.size(); k++)
+                    {
+                        Eigen::Affine3d m_update = tmp[k - 1].inverse() * tmp[k];
+                        m_last = m_last * m_update;
+                        worker_data[j].intermediate_trajectory[k] = m_last;
+                    }
                 }
             }
             HDMAP_ZONE_END(propagate_traj);
@@ -2707,7 +2755,7 @@ static bool compute_step_2_impl(
                 HDMAP_ZONE_BEGIN(update_rgd_after, "update_rgd");
 
                 process_worker_step_update_rgd_after(
-                    acc_distance, params, points_global, worker_data[i], lookup_stats, intermediate_points);
+                    acc_distance, params, points_global, worker_data[i], lookup_stats, intermediate_points, last_map_update_pose);
 
                 HDMAP_ZONE_END(update_rgd_after);
             }
@@ -2771,7 +2819,7 @@ static void fix_stationary_poses(const std::vector<WorkerData>& worker_data, Eig
     }
 }
 
-void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params)
+bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error)
 {
     std::vector<Eigen::Affine3d> trajectory;
     std::vector<Eigen::Affine3d> trajectory_motion_model;
@@ -2797,8 +2845,11 @@ void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams
     for (int i = 0; i < worker_data.size(); i++)
     {
         std::vector<Point3Di> intermediate_points;
-        if (!load_vector_data(worker_data[i].intermediate_points_cache_file_name.string(), intermediate_points))
-            spdlog::warn("problem with load_vector_data file '{}'", worker_data[i].intermediate_points_cache_file_name.string());
+        if (!load_intermediate_points(worker_data[i], intermediate_points))
+        {
+            error = intermediate_points_error(worker_data[i]);
+            return false;
+        }
 
         for (int j = 0; j < intermediate_points.size(); j++)
             all_points_local.push_back(intermediate_points[j]);
@@ -3143,9 +3194,10 @@ void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams
     for (int i = 0; i < indexes.size(); i++)
         if (!worker_data[indexes[i].first].stationary) // a stretch at rest keeps its pose
             worker_data[indexes[i].first].intermediate_trajectory[indexes[i].second] = trajectory[i];
+    return true;
 }
 
-void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params)
+bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error)
 {
     // global_tmp.clear();
 
@@ -3173,8 +3225,11 @@ void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParam
     for (int i = 0; i < worker_data.size(); i++)
     {
         std::vector<Point3Di> intermediate_points;
-        if (!load_vector_data(worker_data[i].intermediate_points_cache_file_name.string(), intermediate_points))
-            spdlog::warn("problem with load_vector_data for file '{}'", worker_data[i].intermediate_points_cache_file_name.string());
+        if (!load_intermediate_points(worker_data[i], intermediate_points))
+        {
+            error = intermediate_points_error(worker_data[i]);
+            return false;
+        }
 
         for (int j = 0; j < intermediate_points.size(); j++)
             all_points_local.push_back(intermediate_points[j]);
@@ -3676,4 +3731,5 @@ void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParam
     for (int i = 0; i < indexes.size(); i++)
         if (!worker_data[indexes[i].first].stationary) // a stretch at rest keeps its pose
             worker_data[indexes[i].first].intermediate_trajectory[indexes[i].second] = trajectory[i];
+    return true;
 }

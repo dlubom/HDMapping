@@ -15,11 +15,13 @@
 #endif
 
 #include <functional>
+#include <numeric>
 
 namespace fs = std::filesystem;
 
 // One metadata lookup per completed cache file, never per point or per rendered frame.
-static bool save_cache_data(LidarOdometryParams& params, const std::string& path, const std::vector<Point3Di>& points)
+template<typename T>
+static bool save_cache_data(LidarOdometryParams& params, const std::string& path, const std::vector<T>& points)
 {
     const auto start = RunReport::Clock::now();
     if (!save_vector_data(path, points))
@@ -32,8 +34,8 @@ static bool save_cache_data(LidarOdometryParams& params, const std::string& path
         return params.run_report->cacheFile(
             path,
             std::chrono::duration<double>(RunReport::Clock::now() - start).count(),
-            fs::path(path).filename().string().starts_with("session_chunk_") ? "export" : "initial",
-            points.size() * (std::is_trivially_copyable_v<Point3Di> ? sizeof(Point3Di) : sizeof(Point3DiDisk)));
+            "initial",
+            points.size() * (std::is_trivially_copyable_v<T> ? sizeof(T) : sizeof(Point3DiDisk)));
     return true;
 }
 
@@ -44,6 +46,40 @@ static bool step_1_failed(const LidarOdometryParams& params, const std::string& 
     if (params.run_report)
         params.run_report->fail(reason);
     return false;
+}
+
+// Applies the LiDAR->body extrinsic to every point.
+static void apply_lidar_extrinsic(std::vector<Point3Di>& points, const Eigen::Affine3d& T_lidar_to_body)
+{
+    for (auto& p : points)
+        p.point = T_lidar_to_body * p.point;
+}
+
+// Estimates the LiDAR frame roll/pitch [deg] from the accelerometer of the first
+// rest_s seconds of imu_data (assumed still and level). Returns false if too few samples.
+static bool estimate_frame_angles_from_rest(const Imu& imu_data, double rest_s, int min_samples, double& roll_deg, double& pitch_deg)
+{
+    if (imu_data.empty())
+        return false;
+    const double t0 = std::get<0>(imu_data.front()).first;
+    double sax = 0.0, say = 0.0, saz = 0.0;
+    int n = 0;
+    for (const auto& [tp, gyr, acc] : imu_data)
+    {
+        if (tp.first > t0 + rest_s)
+            break;
+        sax += acc.x();
+        say += acc.y();
+        saz += acc.z();
+        n++;
+    }
+    if (n < min_samples)
+        return false;
+    const double ax = sax / n, ay = say / n, az = saz / n;
+    // acc at rest = R_lidar_to_body^T * (0,0,g) -> roll/pitch of the frame
+    roll_deg = std::atan2(ay, az) * 180.0 / M_PI;
+    pitch_deg = std::atan2(-ax, std::sqrt(ay * ay + az * az)) * 180.0 / M_PI;
+    return true;
 }
 
 //! Runs the IMU rest detection over the whole trajectory: the [start, end] LiDAR-clock times [s] at rest.
@@ -154,6 +190,7 @@ static bool load_from_source(
     InputFileSpans& fileSpans)
 {
     const fs::path working_directory = source->workingDirectory();
+    imu_data.clear(); // the sources append; a second run in the same process must not keep the previous recording's samples
     LoadProgress* progress = params.load_progress.get();
     if (progress)
     {
@@ -185,6 +222,34 @@ static bool load_from_source(
         {
             return std::get<0>(a).first < std::get<0>(b).first;
         });
+
+    // --- Auto frame angles from the initial rest (IMU still in LiDAR frame here)
+    if (params.angle_frame_auto)
+    {
+        double roll_deg = 0.0, pitch_deg = 0.0;
+        if (estimate_frame_angles_from_rest(
+                imu_data, params.angle_frame_auto_rest_s, params.angle_frame_auto_min_samples, roll_deg, pitch_deg))
+        {
+            params.angle_frame_roll_deg = roll_deg;
+            params.angle_frame_pitch_deg = pitch_deg;
+            std::cout << "Auto frame angles from rest: roll=" << roll_deg << " pitch=" << pitch_deg << " deg\n";
+        }
+        else
+        {
+            std::cerr << "Auto frame angles: not enough rest samples in the first " << params.angle_frame_auto_rest_s
+                      << " s, keeping configured values\n";
+        }
+    }
+
+    // Always derive imu_offset_q* from the frame angles (identity when both are 0),
+    // so a previous run's offset cannot linger.
+    {
+        const Eigen::Quaterniond q = build_imu_offset_from_frame_angles(params);
+        params.imu_offset_qw = q.w();
+        params.imu_offset_qx = q.x();
+        params.imu_offset_qy = q.y();
+        params.imu_offset_qz = q.z();
+    }
 
     if (params.imu_offset_qw != 1.0 || params.imu_offset_qx != 0.0 || params.imu_offset_qy != 0.0 || params.imu_offset_qz != 0.0)
     {
@@ -247,6 +312,9 @@ static bool load_from_source(
     filter.xy_inner = params.filter_threshold_xy_inner;
     filter.xy_outer = params.filter_threshold_xy_outer;
 
+    const Eigen::Affine3d T_lidar_to_body = build_lidar_to_body(params);
+    const bool has_extrinsic = !T_lidar_to_body.matrix().isApprox(Eigen::Matrix4d::Identity(), 1e-12);
+
     params.raw_cloud_loader.reset();
     if (params.lazy_load_raw_clouds)
     {
@@ -262,6 +330,8 @@ static bool load_from_source(
         L.n.assign(minSize, 0);
         L.loaded.assign(minSize, 0);
         L.done.assign(minSize, 0);
+        L.extrinsic = T_lidar_to_body;
+        L.has_extrinsic = has_extrinsic;
         std::vector<std::vector<LidarGap>> gaps_in_file(minSize);
         // a skipped file's cloud is never read: it counts as done
         chunks_done = std::min(firstUsedFile, minSize);
@@ -273,6 +343,8 @@ static bool load_from_source(
             [&](size_t i)
             {
                 auto data = source->loadPoints(i, filter);
+                if (has_extrinsic)
+                    apply_lidar_extrinsic(data, T_lidar_to_body);
                 chunk_loaded(i);
                 // after the read: a cloud drive may report other metadata once it has downloaded the file
                 L.stamp[i] = source->stamp(i);
@@ -308,6 +380,8 @@ static bool load_from_source(
         [&](size_t i)
         {
             auto data = source->loadPoints(i, filter);
+            if (has_extrinsic)
+                apply_lidar_extrinsic(data, T_lidar_to_body);
             chunk_loaded(i);
 
             // Optional calibration validation (first file only)
@@ -395,6 +469,10 @@ void calculate_trajectory(Trajectory& trajectory, Imu& imu_data, LidarOdometryPa
     int counter = 1;
 
     std::cout << "start calculating trajectory.." << std::endl;
+
+    // a second run in the same process (GUI, Python) starts from nothing, as the first one does
+    trajectory.clear();
+    params.estimated_gyro_bias_dps = Eigen::Vector3d::Zero();
 
     if (params.use_vqf)
     {
@@ -567,6 +645,7 @@ bool compute_step_1(
     double timestamp_begin = 0.0;
 
     // Step 1: Pre-reserve to avoid vector reallocations
+    params.initial_points.clear(); // not the previous run's points
     params.initial_points.reserve(params.threshold_initial_points);
 
     auto& ppf = pointsPerFile;
@@ -653,6 +732,11 @@ bool compute_step_1(
         pose_times.push_back(t.first);
     const std::vector<NodeRange> nodes =
         plan_nodes(pose_times, threshold, rest_segments, params.stationary_min_duration, stationary_mode == StationaryMode::Merge);
+    // a node takes its points up to the first pose of the next node; 0.01 s is the gap allowed below between a point and its pose
+    std::vector<double> node_points_end;
+    node_points_end.reserve(nodes.size());
+    for (const NodeRange& node : nodes)
+        node_points_end.push_back(node_points_end_time(pose_times, node, 0.01));
     pose_times = {};
 
     const size_t n_iter = nodes.size();
@@ -706,7 +790,7 @@ bool compute_step_1(
         {
             auto& L = *loader;
             const double t0 = wd.intermediate_trajectory_timestamps[0].first;
-            const double t1 = wd.intermediate_trajectory_timestamps[wd.intermediate_trajectory_timestamps.size() - 1].first;
+            const double t1 = node_points_end[i];
             for (size_t index = 0; index < pointsPerFile.size(); index++)
             {
                 if (L.n[index] == 0)
@@ -734,7 +818,7 @@ bool compute_step_1(
             auto upper = std::lower_bound(
                 pointsPerFile[index].begin(),
                 pointsPerFile[index].end(),
-                wd.intermediate_trajectory_timestamps[wd.intermediate_trajectory_timestamps.size() - 1].first,
+                node_points_end[i],
                 [](const Point3Di& point, double timestamp)
                 {
                     return point.timestamp < timestamp;
@@ -748,9 +832,7 @@ bool compute_step_1(
         if (params.use_uniform_point_timestamps && wd.intermediate_trajectory_timestamps.size() > 2)
         {
             double ts_begin = wd.intermediate_trajectory_timestamps[0].first;
-            double ts_step = (wd.intermediate_trajectory_timestamps[wd.intermediate_trajectory_timestamps.size() - 1].first -
-                              wd.intermediate_trajectory_timestamps[0].first) /
-                points.size();
+            double ts_step = (node_points_end[i] - wd.intermediate_trajectory_timestamps[0].first) / points.size();
 
             for (size_t pp = 0; pp < points.size(); pp++)
                 points[pp].timestamp = ts_begin + pp * ts_step;
@@ -759,17 +841,17 @@ bool compute_step_1(
         for (size_t k = 0; k < points.size(); k++)
         {
             Point3Di& p = points[k];
-            auto lower = std::lower_bound(
+            // the last pose at or before the point: the first point of the node, at the time of pose 0, gets pose 0
+            auto after = std::upper_bound(
                 wd.intermediate_trajectory_timestamps.begin(),
                 wd.intermediate_trajectory_timestamps.end(),
                 p.timestamp,
-                [](std::pair<double, double> lhs, double rhs) -> bool
+                [](double lhs, const std::pair<double, double>& rhs) -> bool
                 {
-                    return lhs.first < rhs;
+                    return lhs < rhs.first;
                 });
-            // p.index_pose = std::distance(wd.intermediate_trajectory_timestamps.begin(), lower);
 
-            int index_pose = std::distance(wd.intermediate_trajectory_timestamps.begin(), lower) - 1;
+            int index_pose = std::distance(wd.intermediate_trajectory_timestamps.begin(), after) - 1;
 
             if (index_pose >= 0 && index_pose < wd.intermediate_trajectory_timestamps.size() &&
                 std::abs(p.timestamp - wd.intermediate_trajectory_timestamps[index_pose].first) <= 0.01)
@@ -794,10 +876,16 @@ bool compute_step_1(
             if (nodes[i].segment >= 0)
                 params.stationary_segments[nodes[i].segment].worker_indices.push_back(static_cast<int>(worker_data.size()) - 1);
 
-            std::vector<Point3Di> intermediate_points;
+            // the points the odometry works on, stored as indices into the original points instead of a second copy
+            std::vector<uint32_t> intermediate_points;
 
             if (params.decimation > 0.0 && points.size() > 1000)
-                intermediate_points = decimate(points, params.decimation, params.decimation, params.decimation);
+                intermediate_points = decimate_indices(points, params.decimation, params.decimation, params.decimation);
+            if (intermediate_points.empty()) // ensure we always have intermediate points
+            {
+                intermediate_points.resize(points.size());
+                std::iota(intermediate_points.begin(), intermediate_points.end(), 0u);
+            }
 
             std::string original_points_cache_filename = "original_points_" + std::to_string(worker_data.size()) + ".cache";
             wd.original_points_cache_file_name = wdp_cache / original_points_cache_filename;
@@ -808,20 +896,14 @@ bool compute_step_1(
                 std::cout << __FILE__ << " " << __LINE__ << std::endl;
                 return false;
             }
+            wd.original_points_count = points.size();
 
             std::string intermediate_points_cache_filename = "intermediate_points_" + std::to_string(worker_data.size()) + ".cache";
             wd.intermediate_points_cache_file_name = wdp_cache / intermediate_points_cache_filename;
 
-            if (intermediate_points.size() > 0)
-            {
-                if (!save_cache_data(params, wd.intermediate_points_cache_file_name.string(), intermediate_points))
-                    return false;
-            }
-            else // ensure we always have intermediate points
-            {
-                if (!save_cache_data(params, wd.intermediate_points_cache_file_name.string(), points))
-                    return false;
-            }
+            if (!save_cache_data(params, wd.intermediate_points_cache_file_name.string(), intermediate_points))
+                return false;
+            wd.intermediate_points_count = intermediate_points.size();
         }
 
         if (pause)
@@ -867,10 +949,18 @@ bool compute_step_1(
     return true;
 }
 
-void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params)
+bool run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error)
 {
     RunReport::Scope timing(params.run_report.get(), RunReport::Stage::Consistency);
     std::cout << "Point cloud consistency and trajectory smoothness START" << std::endl;
+    // a failure in a later iteration must not leave the trajectory of the earlier ones
+    std::vector<std::vector<Eigen::Affine3d>> trajectory_before(worker_data.size());
+    std::vector<std::vector<Eigen::Affine3d>> motion_model_before(worker_data.size());
+    for (size_t ii = 0; ii < worker_data.size(); ii++)
+    {
+        trajectory_before[ii] = worker_data[ii].intermediate_trajectory;
+        motion_model_before[ii] = worker_data[ii].intermediate_trajectory_motion_model;
+    }
     for (int i = 0; i < params.num_constistency_iter; i++)
     {
         std::cout << "Iteration " << i + 1 << " of " << params.num_constistency_iter << std::endl;
@@ -878,19 +968,33 @@ void run_consistency(std::vector<WorkerData>& worker_data, const LidarOdometryPa
         {
             worker_data[ii].intermediate_trajectory_motion_model = worker_data[ii].intermediate_trajectory;
         }
-        if (!params.use_mutliple_gaussian)
+        const bool success =
+            !params.use_mutliple_gaussian ? Consistency(worker_data, params, error) : Consistency2(worker_data, params, error);
+        if (!success)
         {
-            Consistency(worker_data, params);
-        }
-        else
-        {
-            Consistency2(worker_data, params);
+            for (size_t ii = 0; ii < worker_data.size(); ii++)
+            {
+                worker_data[ii].intermediate_trajectory = std::move(trajectory_before[ii]);
+                worker_data[ii].intermediate_trajectory_motion_model = std::move(motion_model_before[ii]);
+            }
+            spdlog::error("{}; trajectory left as before consistency", error);
+            timing.finish();
+            if (params.run_report)
+            {
+                // results saved later are still valid (trajectory restored), so partial_failure, not failed
+                params.run_report->fail(error);
+                params.run_report->finishOperation();
+                if (!params.run_report->updateReports())
+                    std::cerr << "Could not update results report after failed consistency\n";
+            }
+            return false;
         }
     }
     std::cout << "Point cloud consistency and trajectory smoothness FINISHED" << std::endl;
     timing.finish();
     if (params.run_report)
         params.run_report->finishOperation();
+    return true;
 }
 
 static bool write_result_files(
@@ -906,55 +1010,40 @@ static bool write_result_files(
     int pose_offset = 0;
     std::vector<int> point_sizes_per_chunk;
 
-    std::vector<Point3Di> original_points_to_save;
     int original_points_to_save_counter = 0;
     std::vector<int> scan_of_worker(worker_data.size(), -1); // the scan_lio_N each node went into
+    // per scan, the nodes it is made of and the index of each node's first pose in the scan's trajectory
+    std::vector<std::vector<std::pair<int, int>>> nodes_of_scan(1);
 
-    // closes the scan being collected: its points go to a cache file, its trajectory to worker_data_concatenated
-    const auto flush_scan = [&]() -> bool
+    // closes the scan being collected: its trajectory goes to worker_data_concatenated, its points are read from the
+    // nodes' cache files when the scan is written
+    const auto flush_scan = [&]()
     {
-        std::filesystem::path path = params.working_directory_cache;
-        // path /= "cache";
-        std::string fn = "session_chunk_" + std::to_string(original_points_to_save_counter) + ".cache";
-        path /= fn;
-        wd.original_points_to_save_cache_file_name = path;
-
-        std::cout << "original_points_to_save_cache_file_name " << path.string() << std::endl;
-
-        if (!save_cache_data(params, wd.original_points_to_save_cache_file_name.string(), original_points_to_save))
-        {
-            std::cout << "problem with save_vector_data for file '" << wd.original_points_to_save_cache_file_name.string() << "'"
-                      << std::endl;
-            std::cout << __FILE__ << " " << __LINE__ << std::endl;
-            return false;
-        }
-
         original_points_to_save_counter++;
 
         worker_data_concatenated.push_back(wd);
+        nodes_of_scan.emplace_back();
         wd.intermediate_trajectory.clear();
         wd.intermediate_trajectory_timestamps.clear();
-        original_points_to_save.clear();
         wd.imu_om_fi_ka.clear();
 
         counter = 0;
         pose_offset = 0;
-        return true;
     };
 
     for (int i = 0; i < worker_data.size(); i++)
     {
         // a stretch at rest is a scan of its own, so steps 2 and 3 move it as one rigid body
-        if (worker_data[i].stationary && counter > 0 && !flush_scan())
-            return false;
+        if (worker_data[i].stationary && counter > 0)
+            flush_scan();
 
-        std::vector<Point3Di> original_points; // = worker_data[i].load_points(worker_data[i].original_points_cache_file_name);
-        if (!load_vector_data(worker_data[i].original_points_cache_file_name.string(), original_points))
+        size_t point_count = 0;
+        if (!vector_data_size<Point3Di>(worker_data[i].original_points_cache_file_name.string(), point_count) ||
+            (worker_data[i].original_points_count != 0 && point_count != worker_data[i].original_points_count))
         {
             if (params.run_report)
                 params.run_report->fail("Cannot read export cache");
-            std::cout << "problem with load_vector_data file '" << worker_data[i].original_points_cache_file_name.string() << "'"
-                      << std::endl;
+            std::cout << "problem with reading file '" << worker_data[i].original_points_cache_file_name.string() << "'" << std::endl;
             return false;
         }
 
@@ -962,22 +1051,8 @@ static bool write_result_files(
         {
             std::cout << "processing worker_data " << (i + 1) << "/" << static_cast<int>(worker_data.size()) << " \n";
         }
-        auto tmp_data = original_points;
-        point_sizes_per_chunk.push_back(tmp_data.size());
-        /*// filter data
-        std::vector<Point3Di> filtered_local_point_cloud;
-        for (auto &t : tmp_data)
-        {
-            auto pp = worker_data[i].intermediate_trajectory[t.index_pose].inverse() * t.point;
-            if(pp.norm() > threshould_output_filter){
-                filtered_local_point_cloud.push_back(t);
-            }
-        }
-        tmp_data = filtered_local_point_cloud;*/
-        for (auto& t : tmp_data)
-        {
-            t.index_pose += pose_offset;
-        }
+        point_sizes_per_chunk.push_back(point_count);
+        nodes_of_scan.back().emplace_back(i, pose_offset);
 
         wd.intermediate_trajectory.insert(
             std::end(wd.intermediate_trajectory),
@@ -989,19 +1064,17 @@ static bool write_result_files(
             std::begin(worker_data[i].intermediate_trajectory_timestamps),
             std::end(worker_data[i].intermediate_trajectory_timestamps));
 
-        original_points_to_save.insert(std::end(original_points_to_save), std::begin(tmp_data), std::end(tmp_data));
-
         wd.imu_om_fi_ka.insert(std::end(wd.imu_om_fi_ka), std::begin(worker_data[i].imu_om_fi_ka), std::end(worker_data[i].imu_om_fi_ka));
         pose_offset += worker_data[i].intermediate_trajectory.size();
 
         scan_of_worker[i] = original_points_to_save_counter;
         counter++;
-        if ((counter > 50 || worker_data[i].stationary) && !flush_scan())
-            return false;
+        if (counter > 50 || worker_data[i].stationary)
+            flush_scan();
     }
 
-    if (counter > params.min_counter_concatenated_trajectory_nodes && !flush_scan())
-        return false;
+    if (counter > params.min_counter_concatenated_trajectory_nodes)
+        flush_scan();
 
     fs::path point_sizes_path = outwd / "point_sizes_per_chunk.json";
     nlohmann::json j_point_sizes = point_sizes_per_chunk;
@@ -1078,15 +1151,22 @@ static bool write_result_files(
         std::vector<double> timestamps;
         std::vector<std::array<uint8_t, 3>> colors;
 
-        std::vector<Point3Di> original_points_to_save; // = worker_data[i].load_points(worker_data[i].original_points_cache_file_name);
-        if (!load_vector_data(worker_data_concatenated[i].original_points_to_save_cache_file_name.string(), original_points_to_save))
+        std::vector<Point3Di> original_points_to_save;
+        for (const auto& [node, first_pose] : nodes_of_scan[i])
         {
-            if (params.run_report)
-                params.run_report->fail("Cannot read export cache");
-            std::cout << "problem with load_vector_data file '"
-                      << worker_data_concatenated[i].original_points_to_save_cache_file_name.string() << "'" << std::endl;
-            std::cout << __FILE__ << " " << __LINE__ << std::endl;
-            return false;
+            std::vector<Point3Di> original_points;
+            if (!load_vector_data(worker_data[node].original_points_cache_file_name.string(), original_points) ||
+                (worker_data[node].original_points_count != 0 && original_points.size() != worker_data[node].original_points_count))
+            {
+                if (params.run_report)
+                    params.run_report->fail("Cannot read export cache");
+                std::cout << "problem with load_vector_data file '" << worker_data[node].original_points_cache_file_name.string() << "'"
+                          << std::endl;
+                return false;
+            }
+            for (auto& point : original_points)
+                point.index_pose += first_pose;
+            original_points_to_save.insert(original_points_to_save.end(), original_points.begin(), original_points.end());
         }
 
         points_to_vector(

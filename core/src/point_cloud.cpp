@@ -13,6 +13,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <HDMapping/LasPointFormat.h>
+
 bool PointCloud::load(const std::string& file_name)
 {
     points_local.clear();
@@ -102,13 +104,18 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
         return false;
     }
 
+    laszip_header* header = nullptr;
     laszip_BOOL is_compressed = 0;
     if (laszip_open_reader(laszip_reader, input_file_name.c_str(), &is_compressed))
     {
         spdlog::error(":DLL ERROR: opening laszip reader for '{}'", input_file_name);
+        // A failed open can leave unread VLR pointers uninitialized in LASzip 3.4.3.
+        // Free the table without walking entries whose initialization we cannot verify.
+        if (laszip_get_header_pointer(laszip_reader, &header) == 0)
+            header->number_of_variable_length_records = 0;
+        laszip_destroy(laszip_reader);
         return false;
     }
-    laszip_header* header;
 
     if (laszip_get_header_pointer(laszip_reader, &header))
     {
@@ -148,10 +155,16 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
     this->points_local.clear();
     this->intensities.clear();
     this->timestamps.clear();
+    this->colors.clear();
+
+    const bool has_rgb = lasPointFormatHasRgb(header->point_data_format);
+    this->las_without_rgb = !has_rgb;
 
     this->points_local.reserve(npoints);
     this->intensities.reserve(npoints);
     this->timestamps.reserve(npoints);
+    if (has_rgb)
+        this->colors.reserve(npoints);
 
     while (p_count < npoints)
     {
@@ -159,6 +172,7 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
         {
             spdlog::error("DLL ERROR: reading point {}", p_count);
             laszip_close_reader(laszip_reader);
+            laszip_destroy(laszip_reader);
             return false;
         }
 
@@ -188,19 +202,20 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
         this->intensities.emplace_back(point->intensity);
         this->timestamps.emplace_back(p.timestamp);
 
-        Eigen::Vector3d color(
-            static_cast<float>(point->rgb[0]) / 256.0,
-            static_cast<float>(point->rgb[1]) / 256.0,
-            static_cast<float>(point->rgb[2]) / 256.0);
-
-        this->colors.push_back(color);
+        // 16-bit LAS RGB -> 8-bit (>> 8, as the other LAS readers)
+        if (has_rgb)
+        {
+            this->colors.push_back(
+                { static_cast<uint8_t>(point->rgb[0] >> 8),
+                  static_cast<uint8_t>(point->rgb[1] >> 8),
+                  static_cast<uint8_t>(point->rgb[2] >> 8) });
+        }
 
         p_count++;
     }
 
     laszip_close_reader(laszip_reader);
-    // laszip_clean(laszip_reader);
-    // laszip_destroy(laszip_reader);
+    laszip_destroy(laszip_reader);
 
     // std::cout << std::setprecision(20);
     // std::cout << "min_ts " << min_ts << std::endl;
@@ -1465,11 +1480,11 @@ void PointCloud::decimate(double bucket_x, double bucket_y, double bucket_z)
     std::vector<int> n_points_type;
     std::vector<unsigned short> n_intensities;
     std::vector<double> n_timestamps;
-    std::vector<Eigen::Vector3d> n_colors;
+    std::vector<std::array<uint8_t, 3>> n_colors;
 
-    for (int i = 1; i < ip.size(); i++)
+    for (int i = 0; i < ip.size(); i++)
     {
-        if (ip[i - 1].index_of_bucket != ip[i].index_of_bucket)
+        if (i == 0 || ip[i - 1].index_of_bucket != ip[i].index_of_bucket)
         {
             n_points_local.emplace_back(points_local[ip[i].index_of_point]);
             if (normal_vectors_local.size() == points_local.size())

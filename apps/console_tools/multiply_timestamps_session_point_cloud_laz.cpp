@@ -81,13 +81,6 @@ bool load_pc(PointCloud& pc, const std::string& input_file_name)
         pc.intensities.push_back(point->intensity);
         pc.timestamps.push_back(p.timestamp);
 
-        Eigen::Vector3d color(
-            static_cast<float>(point->rgb[0]) / 256.0,
-            static_cast<float>(point->rgb[1]) / 256.0,
-            static_cast<float>(point->rgb[2]) / 256.0);
-
-        pc.colors.push_back(color);
-
         p_count++;
         progress.update(static_cast<uint64_t>(p_count));
     }

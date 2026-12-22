@@ -8,17 +8,24 @@ add_executable(hdmapping_core_tests
     test_imu_rest_detection.cpp
     test_pair_wise_icp.cpp
     test_instrument_offset.cpp
+    test_intermediate_points_cache.cpp
     test_kml_placemarks.cpp
+    test_point_cloud_decimate.cpp
+    test_point_cloud_las_colors.cpp
+    test_resso_scan_names.cpp
+    test_save_poses.cpp
 )
 
 target_include_directories(hdmapping_core_tests PRIVATE
     ${THIRDPARTY_DIRECTORY}/doctest
     ${REPOSITORY_DIRECTORY}/core/include
     ${EIGEN3_INCLUDE_DIR}
+    ${LASZIP_INCLUDE_DIR}/LASzip/include
 )
 
 target_link_libraries(hdmapping_core_tests PRIVATE
     core_no_gui
+    ${PLATFORM_LASZIP_LIB}
     ${PLATFORM_MISCELLANEOUS_LIBS}
 )
 

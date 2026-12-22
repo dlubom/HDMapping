@@ -193,8 +193,9 @@ struct GpuPoint
     uint16_t intensity; //!< 0-1 scaled to 0-65535 (location 2)
     int16_t depthCm; //!< distance from the LiDAR when captured, cm; -1 = unknown (location 4)
     int32_t cameraId; //!< image that colored it; -1 = projects into no image, -2 = rejected by ROI/mask (location 3)
+    float captureTimeSec; //!< capture time, s after GpuCloud::timeOriginNs; < 0 = unknown (location 5)
 };
-static_assert(sizeof(GpuPoint) == 24, "kVS expects a tightly packed 24-byte vertex");
+static_assert(sizeof(GpuPoint) == 28, "kVS expects a tightly packed 28-byte vertex");
 
 //! The loaded cloud on the GPU: one part per LIO chunk, in chunk-local
 //! coordinates, placed in the world by the chunk's pose at draw time.
@@ -207,6 +208,7 @@ struct GpuCloud
     };
     std::vector<Chunk> chunks;
     size_t count = 0; //!< points over all chunks
+    int64_t timeOriginNs = 0; //!< zero of GpuPoint::captureTimeSec: float seconds can't hold an absolute timestamp
 
     //! Uploads one chunk as a new part, after the ones already loaded.
     //! @param pts the chunk's points; empty is a no-op
@@ -237,7 +239,8 @@ struct GpuCloud
         glVertexAttribIPointer(2, 1, GL_UNSIGNED_SHORT, stride, (const void*)offsetof(GpuPoint, intensity));
         glVertexAttribIPointer(3, 1, GL_INT, stride, (const void*)offsetof(GpuPoint, cameraId));
         glVertexAttribIPointer(4, 1, GL_SHORT, stride, (const void*)offsetof(GpuPoint, depthCm));
-        for (unsigned int loc = 0; loc <= 4; ++loc)
+        rlSetVertexAttribute(5, 1, RL_FLOAT, false, stride, offsetof(GpuPoint, captureTimeSec));
+        for (unsigned int loc = 0; loc <= 5; ++loc)
             rlEnableVertexAttribute(loc);
         rlDisableVertexArray();
 
@@ -334,6 +337,8 @@ struct AppState
     bool maskTexValid = false;
     bool calibLoaded = false;
     int imgW = 4656, imgH = 3496; //!< overwritten from the first scanned image by loadImages()
+    bool imgSizeKnown = false; //!< imgW/imgH were read from an image rather than left at their defaults
+    bool calibSizeKnown = false; //!< the calibration file gave the resolution it was made at (kept in K.width/height)
 
     //! loaded camera images: timestamp → resized BGR Mat
     std::map<int64_t, std::string> imagesFilenamesInTime;
@@ -353,7 +358,7 @@ struct AppState
     Shader shader = {};
     bool shaderOk = false;
     int locMVP = -1, locPS = -1, locCM = -1, locDecim = -1, locSel = -1, locMinRange = -1, locMaxRange = -1, locDepthMax = -1,
-        locRangeFromCenter = -1, locRangeCenter = -1;
+        locRangeFromCenter = -1, locRangeCenter = -1, locTimeWindow = -1, locTimeCenter = -1;
 
     //! Driven in Euler mode (rotateX/rotateY/translate/rotationCenter/isOrtho),
     //! not azimuth/elevation/distance/target, through rlgl rather than raylib's
@@ -395,6 +400,7 @@ struct AppState
     float flyoverProgress = 0.f; //!< 0-1 position along the trajectory's time span
     float flyoverSpeed = 1.f; //!< playback rate, multiple of real time
     float flyoverSmoothingSec = 1.f; //!< camera pose averaged over ± this much trajectory time; 0 = raw poses
+    float flyoverTimeWindowSec = 0.f; //!< draw only points captured within ± this of the playhead; 0 = all
     bool flyoverLevelHorizon = true; //!< remove the camera's roll, keeping heading and pitch
     bool flyoverUpdateSelectedCamera = true; //!< select the camera image nearest the playhead
     float flyoverYawDeg = 0.f; //!< look-around offset from the trajectory heading, + = left
@@ -604,6 +610,37 @@ static void selectImageNearest(AppState& s, int64_t imageTs)
     s.intensityProjNeedsUpdate = true;
 }
 
+/**
+ * @brief Rescales the calibration to the size of the images on disk when it was made at another resolution (e.g. a
+ * calibration of the full-size frames used with a downscaled export). Until both sizes are known nothing changes; a
+ * calibration without a size is taken to match the images.
+ * @param s Viewer state; K, roi and status are updated.
+ * @param roiInCalibPixels True scales the ROI along: it is in the calibration's pixels (read from the calibration
+ * file, or set while the images had that size). False leaves it: it is already in the pixels of the images.
+ */
+static void fitCalibrationToImages(AppState& s, bool roiInCalibPixels)
+{
+    if (s.calibSizeKnown && !s.imgSizeKnown)
+        return;
+    if (s.calibSizeKnown && (s.K.width != s.imgW || s.K.height != s.imgH))
+    {
+        // scaleIntrinsics takes one factor, so the width ratio is it; the height ratio only detects a changed aspect.
+        const float sx = static_cast<float>(s.imgW) / static_cast<float>(s.K.width);
+        const float sy = static_cast<float>(s.imgH) / static_cast<float>(s.K.height);
+        char note[192];
+        std::snprintf(
+            note, sizeof(note), "; calibration %dx%d scaled %.4fx to the %dx%d images", s.K.width, s.K.height, sx, s.imgW, s.imgH);
+        s.K = scaleIntrinsics(s.K, sx);
+        if (roiInCalibPixels)
+            s.roi = scaleRoi(s.roi, sx);
+        s.status += note;
+        if (std::abs(sx - sy) > 0.01f * sx)
+            s.status += " (WARNING: aspect ratio differs, the calibration does not fit these images)";
+    }
+    s.K.width = s.imgW;
+    s.K.height = s.imgH;
+}
+
 //! Index every camera frame in the camera directory by timestamp. Also picks up
 //! the image dimensions -- read by the ROI default, the frustums and COLMAP's
 //! cameras.txt.
@@ -633,12 +670,12 @@ static void loadImages(AppState& s)
         {
             s.imgW = probe.cols;
             s.imgH = probe.rows;
+            s.imgSizeKnown = true;
         }
     }
 
-    s.K.width = s.imgW;
-    s.K.height = s.imgH;
     s.status = "Images loaded: " + std::to_string(loaded) + " from " + camDir.string();
+    fitCalibrationToImages(s, true);
 }
 
 //! Parse session_poses.mrp → map from chunk stem (e.g. "scan_lio_0") to Affine3f.
@@ -822,6 +859,7 @@ static void loadCloud(AppState& s)
     s.exportCloud.clear();
     s.exportSegments.clear();
     s.cloud.unload();
+    s.cloud.timeOriginNs = s.traj.poses.empty() ? 0 : s.traj.poses.front().ts_ns;
 
     SessionFiles sf;
     if (!openSessionFiles(s, sf))
@@ -1185,7 +1223,8 @@ static void loadCloud(AppState& s)
             // -2 keeps kVS's "rejected by ROI/mask" state, which camIdF alone can't tell from "no image"
             const int32_t cameraId = camIdF >= 0.f ? (int32_t)camIdF : (inRoiF == 0.f ? -2 : -1);
             // chunk-local position: the GPU applies M per chunk (GpuCloud::draw)
-            gpuPoints.push_back({ pt.x, pt.y, pt.z, colorF, intensityU16, depthCm, cameraId });
+            const float captureTimeSec = pt.ts_ns != 0 ? std::max(0.f, float(double(pt.ts_ns - s.cloud.timeOriginNs) * 1e-9)) : -1.f;
+            gpuPoints.push_back({ pt.x, pt.y, pt.z, colorF, intensityU16, depthCm, cameraId, captureTimeSec });
 
             uint32_t packed;
             std::memcpy(&packed, &colorF, 4);
@@ -1441,6 +1480,10 @@ static void loadCalib(AppState& s)
         s.K.fy = ji.value("fy", s.K.fy);
         s.K.cx = ji.value("cx", s.K.cx);
         s.K.cy = ji.value("cy", s.K.cy);
+        // The resolution the calibration was made at; 0 (not in the file) means "that of the images".
+        s.K.width = ji.value("width", 0);
+        s.K.height = ji.value("height", 0);
+        s.calibSizeKnown = s.K.width > 0 && s.K.height > 0;
         // Pinhole: the rational distortion model (also what the ROS export
         // rectifies with). Mei reuses k1/k2/k3 and p1/p2 as its own plain
         // polynomial and adds xi, leaving k4/k5/k6 unused; Fisheye reads
@@ -1490,6 +1533,7 @@ static void loadCalib(AppState& s)
     }
     s.calibLoaded = true;
     s.status = "Calibration loaded";
+    fitCalibrationToImages(s, j.contains("roi"));
 }
 
 //! Rebuilds what is derived from s.mask: the rejected-pixel share the UI
@@ -1679,7 +1723,7 @@ static void exportE57(AppState& s)
     }
 
     std::vector<Eigen::Vector3d> pts;
-    std::vector<Eigen::Vector3d> cols;
+    std::vector<std::array<uint8_t, 3>> cols;
     std::vector<unsigned short> inten;
     std::vector<double> ts;
     pts.reserve(s.exportCloud.size());
@@ -1689,7 +1733,7 @@ static void exportE57(AppState& s)
     for (const auto& p : s.exportCloud)
     {
         pts.emplace_back(p.x, p.y, p.z);
-        cols.emplace_back(p.r / 255.0, p.g / 255.0, p.b / 255.0);
+        cols.push_back({ p.r, p.g, p.b });
         inten.push_back(static_cast<unsigned short>(std::min(1.f, std::max(0.f, p.intensity)) * 65535.f));
         ts.push_back(static_cast<double>(p.ts_ns) * 1e-9);
     }
@@ -1724,7 +1768,8 @@ static void exportE57Session(AppState& s)
         std::string("HDMapping ") + HDMAPPING_CONFIGURE_PROJECT_VERSION + " camera_lidar_trajectory_viewer segment";
 
     const size_t nSeg = s.exportSegments.size();
-    std::vector<std::vector<Eigen::Vector3d>> segPts(nSeg), segCols(nSeg);
+    std::vector<std::vector<Eigen::Vector3d>> segPts(nSeg);
+    std::vector<std::vector<std::array<uint8_t, 3>>> segCols(nSeg);
     std::vector<std::vector<unsigned short>> segInten(nSeg);
     std::vector<std::vector<double>> segTs(nSeg);
     std::vector<mandeye::e57io::E57WriteScan> scans;
@@ -1747,7 +1792,7 @@ static void exportE57Session(AppState& s)
             const ColorPt& p = s.exportCloud[k];
             const Eigen::Vector3d world(p.x, p.y, p.z);
             segPts[si].push_back(identityPose ? world : (inv * world));
-            segCols[si].emplace_back(p.r / 255.0, p.g / 255.0, p.b / 255.0);
+            segCols[si].push_back({ p.r, p.g, p.b });
             segInten[si].push_back(static_cast<unsigned short>(std::min(1.f, std::max(0.f, p.intensity)) * 65535.f));
             segTs[si].push_back(static_cast<double>(p.ts_ns) * 1e-9);
         }
@@ -2351,6 +2396,11 @@ static void drawScene(AppState& s)
             rangeCenter = s.orbit.viewPose->translation();
         const int rangeFromCenter = rangeCenter ? 1 : 0;
         rlSetUniform(s.locRangeFromCenter, &rangeFromCenter, RL_SHADER_UNIFORM_INT, 1);
+        // ...and the time window keeps only what was captured around the playhead.
+        const float timeWindow = s.flyover ? s.flyoverTimeWindowSec : 0.f;
+        const float timeCenter = float(double(s.traj.timeAt(s.flyoverProgress) - s.cloud.timeOriginNs) * 1e-9);
+        rlSetUniform(s.locTimeWindow, &timeWindow, RL_SHADER_UNIFORM_FLOAT, 1);
+        rlSetUniform(s.locTimeCenter, &timeCenter, RL_SHADER_UNIFORM_FLOAT, 1);
         s.cloud.draw(rlGetMatrixModelview(), rlGetMatrixProjection(), s.locMVP, s.locRangeCenter, rangeCenter);
         rlDisableShader();
     }
@@ -2429,6 +2479,8 @@ int main(int argc, char* argv[])
         s.locMaxRange = rlGetLocationUniform(s.shader.id, "maxRange");
         s.locRangeFromCenter = rlGetLocationUniform(s.shader.id, "rangeFromCenter");
         s.locRangeCenter = rlGetLocationUniform(s.shader.id, "rangeCenter");
+        s.locTimeWindow = rlGetLocationUniform(s.shader.id, "timeWindow");
+        s.locTimeCenter = rlGetLocationUniform(s.shader.id, "timeCenter");
         s.locDepthMax = rlGetLocationUniform(s.shader.id, "depthColorMax");
     }
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -2879,6 +2931,18 @@ int main(int argc, char* argv[])
                     ImGui::SetTooltip(
                         "Hide points farther than this from the LiDAR when they were captured; 0 = no limit\n"
                         "(flyover: farther than this from the camera)");
+                ImGui::SetNextItemWidth(140.f);
+                ImGui::SliderFloat(
+                    "Flyover time window",
+                    &s.flyoverTimeWindowSec,
+                    0.f,
+                    120.f,
+                    "%.1f s",
+                    ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Flyover: draw only points captured within +/- this much time of the playhead; 0 = all points\n"
+                        "Hides other passes through the same place (" SHORTCUT_CTRL "+click to type)");
                 ImGui::Separator();
                 ImGui::TextDisabled("Point color:");
                 if (ImGui::MenuItem("Intensity", nullptr, s.colorMode == 0))

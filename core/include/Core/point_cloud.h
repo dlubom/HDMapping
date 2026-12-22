@@ -2,7 +2,10 @@
 
 #include <Eigen/Eigen>
 
+#include <array>
+#include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <Core/structures.h>
@@ -82,8 +85,6 @@ public:
         gizmo = false;
     }
 
-    ~PointCloud() = default;
-
     GridParameters rgd_params;
     std::vector<PointBucketIndexPair> index_pairs;
     std::vector<Bucket> buckets;
@@ -98,7 +99,10 @@ public:
     int e57_scan_index = -1;
     std::vector<Eigen::Vector3d> points_local;
     std::vector<Eigen::Vector3d> normal_vectors_local;
-    std::vector<Eigen::Vector3d> colors;
+    std::vector<std::array<uint8_t, 3>> colors; //!< 8-bit RGB per point; empty when the source has no colour
+    //! Set by load_pc when the LAS point format has no RGB (colors stays empty). Step 2 "Save session as e57" then
+    //! writes black colours for the cloud, as it did when such points were stored as black.
+    bool las_without_rgb = false;
     std::vector<int> points_type;
     std::vector<unsigned short> intensities;
     std::vector<double> timestamps;
@@ -169,3 +173,7 @@ public:
     void render(Eigen::Affine3d pose, int viewer_decmiate_point_cloud, int viewer_reduce_rendered_trajectory, float _render_color[3]);
 #endif
 };
+
+// A user-declared destructor (even "= default") removes the implicit move operations, so every std::move and every
+// std::vector<PointCloud> reallocation would copy all points.
+static_assert(std::is_nothrow_move_constructible_v<PointCloud>, "PointCloud must stay cheaply movable");

@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <pch/pch.h>
 #include <vector>
 
@@ -119,6 +120,16 @@ struct LidarOdometryParams
     double imu_offset_qx = 0.0;
     double imu_offset_qy = 0.0;
     double imu_offset_qz = 0.0;
+
+    // Frame mounting angles [deg]: rotation from the LiDAR frame to the body frame.
+    // roll -> about body X, pitch -> about body Y. Applied to points and IMU during load.
+    double angle_frame_roll_deg = 0.0;
+    double angle_frame_pitch_deg = 0.0;
+    // If true, roll/pitch are estimated from the accelerometer of the first rest window
+    // (IMU still in LiDAR frame, before rotate_imu); the two fields above become outputs.
+    bool angle_frame_auto = false;
+    double angle_frame_auto_rest_s = 10.0; // duration of the initial rest window [s]
+    int angle_frame_auto_min_samples = 100; // min IMU samples in that window
 
     // AHRS type selection: false = Fusion (Madgwick, default), true = VQF
     bool use_vqf = false;
@@ -287,6 +298,25 @@ struct LidarOdometryParams
     bool ablation_study_use_anisotropic_weighting = true;
 };
 
+// Rotation from the LiDAR frame to the body frame from the mounting angles [deg].
+// body <- lidar: R = Ry(pitch) * Rx(roll).
+inline Eigen::Affine3d build_lidar_to_body(const LidarOdometryParams& p)
+{
+    const double r = p.angle_frame_roll_deg * M_PI / 180.0;
+    const double q = p.angle_frame_pitch_deg * M_PI / 180.0;
+    Eigen::Affine3d T = Eigen::Affine3d::Identity();
+    T.linear() = (Eigen::AngleAxisd(q, Eigen::Vector3d::UnitY()) * Eigen::AngleAxisd(r, Eigen::Vector3d::UnitX())).toRotationMatrix();
+    return T;
+}
+
+// Quaternion for imu_offset_q* from the same angles (identity when both are 0).
+inline Eigen::Quaterniond build_imu_offset_from_frame_angles(const LidarOdometryParams& p)
+{
+    Eigen::Quaterniond q(build_lidar_to_body(p).linear());
+    q.normalize();
+    return q;
+}
+
 inline VQFParams buildVQFParams(const LidarOdometryParams& p)
 {
     VQFParams vp;
@@ -325,6 +355,16 @@ inline VQFParams buildVQFParams(const LidarOdometryParams& p)
 // this function reduces number of points by preserving only first point for each bucket {bucket_x, bucket_y, bucket_z}
 std::vector<Point3Di> decimate(const std::vector<Point3Di>& points, double bucket_x, double bucket_y, double bucket_z);
 
+/**
+ * @brief Which points decimate() keeps.
+ * @param points points to decimate
+ * @param bucket_x bucket size along x
+ * @param bucket_y bucket size along y
+ * @param bucket_z bucket size along z
+ * @return indices into @p points of the kept points, in the order decimate() returns them
+ */
+std::vector<uint32_t> decimate_indices(const std::vector<Point3Di>& points, double bucket_x, double bucket_y, double bucket_z);
+
 // this function updates each bucket (mean value, covariance) in regular grid decomposition
 void update_rgd(
     const NDT::GridParameters& rgd_params,
@@ -352,6 +392,16 @@ struct PointBuckets
     int nv_bin_indoor = -1; // normal-vector histogram bins of those buckets (-1: none)
     int nv_bin_outdoor = -1;
 };
+
+// Bin of a unit normal vector (each component in (-1, 1)) in the normal-vector histogram used for anisotropic
+// weighting: a 101 x 101 x 101 grid with cells 0.02 wide on each axis, each component binned on its own.
+inline int normal_vector_bucket_index(double x, double y, double z)
+{
+    const int ix = static_cast<int>(std::floor((x + 1.0) * 0.5 * 100.0));
+    const int iy = static_cast<int>(std::floor((y + 1.0) * 0.5 * 100.0));
+    const int iz = static_cast<int>(std::floor((z + 1.0) * 0.5 * 100.0));
+    return ix + iy * 101 + iz * 101 * 101;
+}
 
 // hierarchical version: updates both indoor and outdoor, then links buckets
 void update_rgd_hierarchy(
@@ -422,6 +472,8 @@ void rotate_imu(
 //! @param calibrations - map of calibrations for each scanner key is scanner id.
 //! @param rings - if not null, receives each returned point's laser ring, read from the
 //! uint16 LAS extra-bytes attribute "ring" (0 for every point when the file has none)
+//! @param keep_every - only every keep_every-th point record of the file is considered, the others are skipped
+//! before any other filter; 1 keeps all
 //! @return vector of points of @ref Point3Di type
 std::vector<Point3Di> load_point_cloud(
     const std::string& lazFile,
@@ -429,7 +481,8 @@ std::vector<Point3Di> load_point_cloud(
     double filter_threshold_xy_inner,
     double filter_threshold_xy_outer,
     const std::unordered_map<int, Eigen::Affine3d>& calibrations,
-    std::vector<uint16_t>* rings = nullptr);
+    std::vector<uint16_t>* rings = nullptr,
+    size_t keep_every = 1);
 
 //! A stretch of time without LiDAR points, in seconds.
 struct LidarGap
@@ -464,9 +517,23 @@ std::vector<NodeRange> plan_nodes(
     double min_duration_s,
     bool merge);
 
+//! End of the time window whose points go to a node: the first pose after the node, so that consecutive nodes leave no
+//! points between them. Where there is no pose after the node, or it comes more than max_gap_s after the node's last
+//! pose (a gap in the IMU data), the window ends at the node's last pose.
+//! @param pose_times - pose timestamps [s], ascending
+double node_points_end_time(const std::vector<double>& pose_times, const NodeRange& node, double max_gap_s);
+
 bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>& m_poses, const std::vector<std::string>& filenames);
 
 fs::path get_next_result_path(const std::string& working_directory);
+
+//! Per-chunk, per-pose sums of the normal equations in optimize_lidar_odometry. The caller keeps one per run: its memory
+//! is reused from one iteration to the next and is never shared between two runs.
+struct LidarOdometryHessianChunks
+{
+    std::vector<std::vector<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>>> AtPA;
+    std::vector<std::vector<Eigen::Matrix<double, 6, 1>>> AtPB;
+};
 
 // this function performs main LiDAR odometry calculations
 void optimize_lidar_odometry(
@@ -498,7 +565,8 @@ void optimize_lidar_odometry(
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
     const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor);
+    const std::vector<double>& table_buckets_nv_outdoor,
+    LidarOdometryHessianChunks& hessian_chunks);
 
 void optimize_sf2(
     std::vector<Point3Di>& intermediate_points,
@@ -584,15 +652,18 @@ bool process_worker_step_lidar_odometry_core(
     std::vector<Point3Di>& intermediate_points,
     int& iter_end,
     double& delta,
-    double& lm_factor);
+    double& lm_factor,
+    LidarOdometryHessianChunks& hessian_chunks);
 
+//! last_map_update_pose: the run's pose of the last hierarchical map update; empty at the start of a run
 bool process_worker_step_update_rgd_after(
     double& acc_distance,
     LidarOdometryParams& params,
     std::vector<Point3Di>& points_global,
     WorkerData& worker_data,
     LookupStats& lookup_stats,
-    std::vector<Point3Di>& intermediate_points);
+    std::vector<Point3Di>& intermediate_points,
+    std::optional<Eigen::Affine3d>& last_map_update_pose);
 
 // parked is true while the run waits on pause between workers: it then touches no file until resumed
 bool compute_step_2(
@@ -698,5 +769,7 @@ namespace MLvxCalib
     int GetImuIdToUse(const std::unordered_map<int, std::string>& idToSn, const std::string& snToUse);
 } // namespace MLvxCalib
 
-void Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params);
-void Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params);
+//! One consistency iteration; false with @p error set when a node cache file cannot be read (trajectory not changed).
+bool Consistency(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);
+//! As Consistency, with multiple Gaussians per bucket.
+bool Consistency2(std::vector<WorkerData>& worker_data, const LidarOdometryParams& params, std::string& error);

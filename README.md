@@ -9,12 +9,7 @@ We provide an end-to-end mobile mapping framework that does not require any inst
 - **HDMapping_TLS** (Multi View Terrestrial Laser Scanner Registration)
 - **Search_And_Rescue** [[SAR]](https://github.com/MapsHD/SearchAndRescue)
 
-[![Build with bundled libraries on Ubuntu](https://github.com/MapsHD/HDMapping/actions/workflows/cmake-linux.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/cmake-linux.yml)
-[![Build on Windows](https://github.com/MapsHD/HDMapping/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/windows.yml)
-[![Build on macOS](https://github.com/MapsHD/HDMapping/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/macos.yml)
-[![Build Debian package](https://github.com/MapsHD/HDMapping/actions/workflows/cmake-linux-deb.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/cmake-linux-deb.yml)
-[![Build Python Bindings on Linux](https://github.com/MapsHD/HDMapping/actions/workflows/python-bindings-linux.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/python-bindings-linux.yml)
-[![Build Python Bindings on Windows](https://github.com/MapsHD/HDMapping/actions/workflows/python-bindings-windows.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/python-bindings-windows.yml)
+[![CI](https://github.com/MapsHD/HDMapping/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MapsHD/HDMapping/actions/workflows/ci.yml)
 
 
 # PROJECT ONBOARDING VIDEOS - OPENING MEASUREMENT SEASON 2026
@@ -133,7 +128,7 @@ The executables and libraries in the DMG are signed locally using an **ad hoc si
 If you downloaded the DMG from the official HDMapping GitHub repository and macOS blocks it, try opening it once, then go to **System Settings → Privacy & Security**, click **Open Anyway** for the blocked item, and confirm. [Apple’s instructions](https://support.apple.com/en-us/102445)
 
 # Our datasets
-- [[HUMANOID-LIO-DATASET]](https://zenodo.org/records/21318128)
+- [[HUMANOID-LIO-DATASET]](https://zenodo.org/records/25446446)
 - [[Annotated ground truth for LiDAR SLAM loop closures]](https://zenodo.org/records/18527593)
 - [[Depth-Visual-Inertial Dataset for 3D Indoor Reconstruction - HD Mapping ground truths]](https://zenodo.org/records/23069933)
 - [[OmniWarsawDataset]](https://github.com/MapsHD/OmniWarsawDataset)

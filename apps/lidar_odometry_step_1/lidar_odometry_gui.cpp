@@ -24,6 +24,7 @@
 #include <Core/export_laz.h>
 #include <Core/hash_utils.h>
 #include <Core/pfd_wrapper.hpp>
+#include <Core/processing_activity.h>
 #include <Core/raylib_render.hpp>
 #include <Core/raylib_utils.hpp>
 #include <Core/registration_plane_feature.h>
@@ -815,6 +816,18 @@ void step2(const std::atomic<bool>& loPause)
     }
 }
 
+// A LAZ export that found a node cache file it cannot read: no file was written; tell the user and the run report.
+static void export_failed(const std::string& title, const std::string& error)
+{
+    if (params.run_report)
+    {
+        params.run_report->fail(error);
+        if (!params.run_report->updateReports())
+            std::cerr << "Could not update results report after failed export\n";
+    }
+    pfd::message(title, "File not written:\n" + error, pfd::choice::ok, pfd::icon::error).result();
+}
+
 void settings_gui()
 {
     if (ImGui::Begin("Settings", &is_settings_gui))
@@ -940,6 +953,7 @@ void settings_gui()
                 params.imu_offset_qy = imu_offset[2];
                 params.imu_offset_qz = imu_offset[3];
             }
+
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(
                     "rotation from the IMU frame to the lidar frame applied to the IMU readings during load,\n"
@@ -964,6 +978,25 @@ void settings_gui()
                 ImGui::SetNextItemWidth(ImGuiNumberWidth);
                 ImGui::InputDouble("Rest acc threshold [m/s^2]", &params.stationary_rest_th_acc, 0.0, 0.0, "%.2f");
             }
+#if WITH_GUI == 1
+            ImGui::SeparatorText("LiDAR frame mounting");
+            ImGui::Checkbox("Auto (estimate from initial rest)##angle_frame_auto", &params.angle_frame_auto);
+            if (params.angle_frame_auto)
+            {
+                ImGui::BeginDisabled();
+                ImGui::InputDouble("Frame roll##angle_frame_roll", &params.angle_frame_roll_deg, 0.0, 0.0, "%.2f");
+                ImGui::InputDouble("Frame pitch##angle_frame_pitch", &params.angle_frame_pitch_deg, 0.0, 0.0, "%.2f");
+                ImGui::EndDisabled();
+                ImGui::InputDouble("Rest window [s]##angle_frame_auto_rest", &params.angle_frame_auto_rest_s, 0.5, 1.0, "%.1f");
+                ImGui::InputInt("Min rest samples##angle_frame_auto_min", &params.angle_frame_auto_min_samples);
+                ImGui::TextDisabled("roll/pitch are estimated from the accelerometer of the first rest window");
+            }
+            else
+            {
+                ImGui::InputDouble("Frame roll##angle_frame_roll", &params.angle_frame_roll_deg, 0.1, 1.0, "%.2f");
+                ImGui::InputDouble("Frame pitch##angle_frame_pitch", &params.angle_frame_pitch_deg, 0.1, 1.0, "%.2f");
+            }
+#endif
 
             ImGui::NewLine();
         }
@@ -1331,8 +1364,16 @@ void settings_gui()
         {
             if (ImGui::Button("Point cloud consistency and trajectory smoothness"))
             {
-                run_consistency(worker_data, params);
-                trajectory_points_dirty = true;
+                std::string error;
+                if (run_consistency(worker_data, params, error))
+                    trajectory_points_dirty = true;
+                else
+                    pfd::message(
+                        "Point cloud consistency",
+                        "Consistency failed, trajectory not changed:\n" + error,
+                        pfd::choice::ok,
+                        pfd::icon::error)
+                        .result();
             }
             if (ImGui::IsItemHovered())
             {
@@ -1365,9 +1406,12 @@ void settings_gui()
 
                 if (output_file_name.size() > 0)
                 {
-                    session.fill_session_from_worker_data(worker_data, false, true, true, params.threshould_output_filter);
-                    // save_all_to_las(session, output_file_name, false);
-                    save_all_to_las(session, output_file_name, true, true);
+                    std::string error;
+                    if (session.fill_session_from_worker_data(worker_data, false, true, true, params.threshould_output_filter, error))
+                        // save_all_to_las(session, output_file_name, false);
+                        save_all_to_las(session, output_file_name, true, true);
+                    else
+                        export_failed("Save point clouds", error);
                 }
             }
         }
@@ -1639,8 +1683,11 @@ void settings_gui()
                     Eigen::Affine3d pose;
                     if (output_file_name.size() > 0)
                     {
-                        session.fill_session_from_worker_data(worker_data, true, false, false, params.threshould_output_filter);
-                        save_all_to_las(session, output_file_name, false, true);
+                        std::string error;
+                        if (session.fill_session_from_worker_data(worker_data, true, false, false, params.threshould_output_filter, error))
+                            save_all_to_las(session, output_file_name, false, true);
+                        else
+                            export_failed("Export selected scans", error);
                     }
                     // TODO: give value to pose even if output_file_name is wrong
 
@@ -2520,9 +2567,9 @@ void display()
         Eigen::Vector3f(0, 0, 1),
         Eigen::Vector3f(1, 0, 1));
     if (show_reference_buckets_indoor)
-        drawPointVertices(indoor_bucket_cache.points, 1);
+        drawPointVertices(indoor_bucket_cache.points, point_size);
     if (show_reference_buckets_outdoor)
-        drawPointVertices(outdoor_bucket_cache.points, 1);
+        drawPointVertices(outdoor_bucket_cache.points, point_size);
     if (show_normal_vectors_indoor && (indoor_bucket_cache.built & 2))
         drawLineVertices(indoor_bucket_cache.normals);
     if (show_normal_vectors_outdoor && (outdoor_bucket_cache.built & 2))
@@ -3273,6 +3320,7 @@ int main(int argc, char* argv[])
 
             params.publish_trajectory = publish_trajectory_preview;
             params.publish_processing_head = publish_processing_head;
+            [[maybe_unused]] ProcessingActivity activity;
             initGL(&argc, argv, winTitle, display, mouse);
             trajectory_renderer.init();
             if (force_gui && argc > 1)

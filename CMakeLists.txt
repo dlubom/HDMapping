@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0.0)
 
-project(hd-mapping VERSION 0.107.1)
+project(hd-mapping VERSION 0.109.0)
 
 # Common settings
 set(CMAKE_CXX_STANDARD 20)
@@ -31,6 +31,8 @@ option(BUILD_WITH_BUNDLED_GLEW "Build with bundled GLEW" ON)
 option(BUILD_WITH_BUNDLED_LIBLASZIP "Build with bundled Lib LASZIP" ON)
 option(BUILD_WITH_BUNDLED_ONETBB "Build with bundled oneTBB" ON)
 option(BUILD_WITH_PYBIND "Enable pybind11 bindings" OFF)
+# Declared before add_subdirectory(core): core builds core_no_gui, which the tests link, only when this is ON.
+option(BUILD_TESTING "Build HDMapping unit tests" OFF)
 option(HDMAPPING_ASSERT_ALWAYS_ABORT "Make HDMAPPING_ASSERT() abort on failure even in release (NDEBUG) builds" OFF)
 
 add_definitions(-D_USE_MATH_DEFINES)
@@ -117,15 +119,15 @@ add_subdirectory(calib_core)
 add_subdirectory(raylib_widgets)
 
 # ============================================================================
-# Unit tests (opt-in: cmake -DBUILD_TESTING=ON)
+# Unit tests (opt-in: cmake -DBUILD_TESTING=ON, option declared at the top)
 # ============================================================================
-option(BUILD_TESTING "Build HDMapping unit tests" OFF)
 if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(shared/tests)
     add_subdirectory(core/tests)
     add_subdirectory(calib_core/tests)
     add_subdirectory(apps/lidar_odometry_step_1/tests)
+    add_subdirectory(apps/multi_session_registration/tests)
     add_subdirectory(rosbags/tests)
 endif()
 
@@ -149,16 +151,17 @@ add_subdirectory(apps/multi_session_registration)
 add_subdirectory(apps/session_uncertainty_calculation)
 add_subdirectory(apps/session_to_session_rigid_registration)
 add_subdirectory(apps/camera_lidar_trajectory_viewer)
+add_subdirectory(apps/mandeye_mission_recorder_calibration)
 
 if(BUILD_WITH_UTILITY_APPLICATION)
     add_subdirectory(apps/split_multi_livox)
     add_subdirectory(apps/precision_forestry_tools)
     add_subdirectory(apps/compare_trajectories)
-    add_subdirectory(apps/mandeye_mission_recorder_calibration)
     add_subdirectory(apps/livox_mid_360_intrinsic_calibration)
     add_subdirectory(apps/concatenate_multi_livox)
     add_subdirectory(apps/camera_lidar_calibration)
     add_subdirectory(apps/camera_lidar_intrinsics_calib)
+    add_subdirectory(apps/downsample)
 endif()
 
 # NOTE(mwlasiuk) : disable warnings for third party libraries so they do not pollute build logs

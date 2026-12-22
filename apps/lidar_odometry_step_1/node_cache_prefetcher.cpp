@@ -7,9 +7,9 @@ NodeCachePrefetcher::NodeCachePrefetcher(Loader loader)
 {
     if (!loader_)
     {
-        loader_ = [](const std::string& file_name, std::vector<Point3Di>& out)
+        loader_ = [](const WorkerData& files, std::vector<Point3Di>& out)
         {
-            return load_vector_data(file_name, out);
+            return load_intermediate_points(files, out);
         };
     }
     thread_ = std::thread(
@@ -29,11 +29,16 @@ NodeCachePrefetcher::~NodeCachePrefetcher()
     thread_.join();
 }
 
-void NodeCachePrefetcher::request(std::string file_name)
+void NodeCachePrefetcher::request(const WorkerData& worker_data)
 {
+    WorkerData files;
+    files.intermediate_points_cache_file_name = worker_data.intermediate_points_cache_file_name;
+    files.intermediate_points_count = worker_data.intermediate_points_count;
+    files.original_points_cache_file_name = worker_data.original_points_cache_file_name;
+    files.original_points_count = worker_data.original_points_count;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        file_name_ = std::move(file_name);
+        files_ = std::move(files);
         requested_ = true;
         ready_ = false;
     }
@@ -71,7 +76,7 @@ void NodeCachePrefetcher::run()
         if (stop_)
             return;
         requested_ = false;
-        const std::string file_name = file_name_;
+        const WorkerData files = files_;
         lock.unlock();
 
         std::vector<Point3Di> points;
@@ -79,11 +84,13 @@ void NodeCachePrefetcher::run()
         std::exception_ptr error;
         try
         {
-            ok = loader_(file_name, points);
+            ok = loader_(files, points);
         } catch (...)
         {
             error = std::current_exception();
         }
+        if (!ok)
+            points.clear();
 
         lock.lock();
         points_ = std::move(points);

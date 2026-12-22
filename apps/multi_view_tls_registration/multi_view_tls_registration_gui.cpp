@@ -47,6 +47,7 @@
 #include <Core/observation_picking.h>
 #include <Core/pfd_wrapper.hpp>
 #include <Core/pose_graph_slam.h>
+#include <Core/processing_activity.h>
 #include <Core/raylib_render.hpp>
 #include <Core/registration_plane_feature.h>
 #include <Core/session.h>
@@ -126,10 +127,12 @@
 #include <RaylibWidgets/AppShell.h>
 #include <RaylibWidgets/CenterOfRotationWindow.h>
 #include <RaylibWidgets/CompassRuler.h>
+#include <RaylibWidgets/MeasureTool.h>
 #include <RaylibWidgets/OrbitCamera.h>
 #include <RaylibWidgets/PlatformKeys.h>
 #include <RaylibWidgets/PointPicking.h>
 #include <RaylibWidgets/RayPlaneD.h>
+#include <RaylibWidgets/SectionTool.h>
 #include <RaylibWidgets/Shaders.h>
 #include <RaylibWidgets/ShortcutsTable.h>
 
@@ -948,6 +951,7 @@ static const std::vector<ShortcutEntry> appShortcuts = {
     { "", SHORTCUT_CTRL "+Z", "" },
     { "", "Shift+Z", "Lock Z" },
     { "", "1-9", "point size" },
+    { "", raylib_widgets::kSettingsShortcut, "Toggle Settings" },
     { "Special keys", "Up arrow", "" },
     { "", "Shift + up arrow", "camera translate Up" },
     { "", SHORTCUT_CTRL " + up arrow", "" },
@@ -1036,52 +1040,9 @@ struct TranslateTool
 };
 TranslateTool translate_tool;
 
-bool is_measure_gui = false;
+raylib_widgets::MeasureTool measure_tool;
 
-struct Measurement
-{
-    Eigen::Vector3d a;
-    Eigen::Vector3d b;
-};
-struct MeasureTool
-{
-    bool picking = false;
-    std::vector<Measurement> measurements;
-    bool has_pending = false;
-    Eigen::Vector3d pending = Eigen::Vector3d::Zero();
-    int selected = -1;
-    float pick_radius_m = 0.05f;
-    int max_click_drag_px = 3;
-    bool press_pending = false;
-    int press_x = 0;
-    int press_y = 0;
-};
-MeasureTool measure_tool;
-
-bool is_section_gui = false;
-
-struct SectionPlane
-{
-    bool used = true;
-    bool flip = false;
-    Eigen::Affine3d local_pose = Eigen::Affine3d::Identity(); //!< relative to SectionTool::slab_pose
-};
-constexpr int kSectionGizmoSlab = 2;
-struct SectionTool
-{
-    bool enabled = true;
-    bool initialized = false;
-    Eigen::Affine3d slab_pose = Eigen::Affine3d::Identity(); //!< moves both planes together
-    SectionPlane planes[2];
-    int gizmo_plane = -1; //!< -1: none, 0/1: plane, kSectionGizmoSlab: both planes
-    float display_half_size = 10.0f;
-
-    Eigen::Affine3d planeWorldPose(int i) const
-    {
-        return slab_pose * planes[i].local_pose;
-    }
-};
-SectionTool section_tool;
+raylib_widgets::SectionTool section_tool;
 
 bool fillInSession = true;
 
@@ -1232,11 +1193,7 @@ double compute_rms(bool initial, Session& session, ObservationPicking& observati
 void reset_poses(Session& session);
 void translate_gui();
 void draw_translate_preview();
-void measure_gui();
-void draw_measure_preview();
 void renderMeasureLabel();
-void section_gui();
-void draw_section_preview();
 
 ///////////////////////////////////////////////////////////////////////////////////
 
@@ -3252,7 +3209,11 @@ std::string saveSession(std::string output_file_name = "")
         session.save(output_file_name, poses_file_name, initial_poses_file_name, false);
         writeGnssTumToSessionFile(output_file_name, tls_registration.gnss, tls_registration.tum);
         spdlog::info("Saving result to: '{}'", poses_file_name);
-        session.point_clouds_container.save_poses(poses_file_name, false);
+        if (!session.point_clouds_container.save_poses(poses_file_name, false))
+        {
+            pfd::message("Save session as", "Failed to write poses to:\n" + poses_file_name, pfd::choice::ok, pfd::icon::error).result();
+            return "";
+        }
 
         try
         {
@@ -3408,9 +3369,9 @@ void finalizeScanSession(const std::string& sourceDir, bool fillInSession)
                     }
                     outfile.close();
                 }
+                // call 2nd time to update filename of copied LAZes
+                saveSession(output_file_name);
             }
-            // call 2nd time to update filename of copied LAZes
-            saveSession(output_file_name);
 
             [[maybe_unused]] pfd::message message(
                 "Information",
@@ -3511,7 +3472,15 @@ void loadE57Files(const std::vector<std::string>& input_file_names, bool fillInS
             pc.e57_scan_index = static_cast<int>(si);
             pc.points_local = std::move(scan.points);
             pc.intensities = std::move(scan.intensities);
-            pc.colors = std::move(scan.colors);
+            pc.colors.reserve(scan.colors.size());
+            for (const Eigen::Vector3d& c : scan.colors)
+            {
+                pc.colors.push_back(
+                    { static_cast<uint8_t>(std::lround(std::clamp(c.x(), 0.0, 1.0) * 255.0)),
+                      static_cast<uint8_t>(std::lround(std::clamp(c.y(), 0.0, 1.0) * 255.0)),
+                      static_cast<uint8_t>(std::lround(std::clamp(c.z(), 0.0, 1.0) * 255.0)) });
+            }
+            std::vector<Eigen::Vector3d>().swap(scan.colors);
             pc.timestamps = std::move(scan.timestamps);
 
             // exportLaz() and PointCloud::decimate() index intensities/timestamps
@@ -3758,6 +3727,10 @@ void saveSessionAsE57()
 
     std::vector<mandeye::e57io::E57WriteScan> scans;
     scans.reserve(session.point_clouds_container.point_clouds.size());
+    // Black colours for clouds read from LAS without RGB, which used to be stored as black. Reserved up front so the
+    // pointers in `scans` stay valid.
+    std::vector<std::vector<std::array<uint8_t, 3>>> black_colors;
+    black_colors.reserve(session.point_clouds_container.point_clouds.size());
     for (const auto& pc : session.point_clouds_container.point_clouds)
     {
         mandeye::e57io::E57WriteScan s;
@@ -3768,6 +3741,8 @@ void saveSessionAsE57()
             s.intensities = &pc.intensities;
         if (pc.colors.size() == pc.points_local.size())
             s.colors = &pc.colors;
+        else if (pc.las_without_rgb)
+            s.colors = &black_colors.emplace_back(pc.points_local.size(), std::array<uint8_t, 3>{ 0, 0, 0 });
         if (pc.timestamps.size() == pc.points_local.size())
             s.timestamps = &pc.timestamps;
 
@@ -3841,7 +3816,11 @@ void saveSubsession()
         session.save(fs::path(output_file_name).string(), poses_file_name, initial_poses_file_name, true);
         writeGnssTumToSessionFile(fs::path(output_file_name).string(), tls_registration.gnss, tls_registration.tum);
         spdlog::info("Saving poses to: '{}'", poses_file_name);
-        session.point_clouds_container.save_poses(fs::path(poses_file_name).string(), true);
+        if (!session.point_clouds_container.save_poses(fs::path(poses_file_name).string(), true))
+        {
+            pfd::message("Save subsession", "Failed to write poses to:\n" + poses_file_name, pfd::choice::ok, pfd::icon::error).result();
+            return;
+        }
 
         try
         {
@@ -5107,35 +5086,13 @@ void renderControlPointsLabels(const ControlPoints& control_points, const PointC
     }
 }
 
-int sectionClipPlanes(Eigen::Vector4d out[2])
-{
-    if (!is_section_gui || !section_tool.enabled || !section_tool.initialized)
-        return 0;
-
-    int count = 0;
-    for (int i = 0; i < 2; i++)
-    {
-        const SectionPlane& plane = section_tool.planes[i];
-        if (!plane.used)
-            continue;
-        const Eigen::Affine3d pose = section_tool.planeWorldPose(i);
-        const Eigen::Vector3d n = pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
-        out[count++] = Eigen::Vector4d(n.x(), n.y(), n.z(), -n.dot(pose.translation()));
-    }
-    return count;
-}
-
 bool pickCloudPoint(int x, int y, Eigen::Vector3d& out)
 {
     const LaserBeam beam = GetLaserBeam(x, y);
-    const Eigen::Vector3d dir = beam.direction.normalized();
-    const double radius_sq = static_cast<double>(measure_tool.pick_radius_m) * measure_tool.pick_radius_m;
+    raylib_widgets::RayPointPicker picker(beam.position, beam.direction, measure_tool.pick_radius_m, app_state.camera.isOrtho);
 
-    Eigen::Vector4d clip_planes[2];
-    const int clip_count = sectionClipPlanes(clip_planes);
-
-    double best_depth = std::numeric_limits<double>::max();
-    bool found = false;
+    Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+    const int clip_count = section_tool.clipPlanes(clip_planes);
 
     for (const auto& pc : session.point_clouds_container.point_clouds)
     {
@@ -5146,326 +5103,28 @@ bool pickCloudPoint(int x, int y, Eigen::Vector3d& out)
 
         for (const auto& p_local : pc.points_local)
         {
-            if (clip_count > 0)
-            {
-                const Eigen::Vector3d p_clip = pc.m_pose * p_local;
-                bool kept = true;
-                for (int i = 0; i < clip_count && kept; i++)
-                    kept = clip_planes[i].head<3>().dot(p_clip) + clip_planes[i].w() >= 0.0;
-                if (!kept)
-                    continue;
-            }
-
-            const Eigen::Vector3d p = pose * p_local;
-            const Eigen::Vector3d to_p = p - beam.position;
-            const double depth = to_p.dot(dir);
-            if ((!app_state.camera.isOrtho && depth <= 0.0) || depth >= best_depth)
+            if (clip_count > 0 && !raylib_widgets::SectionTool::keeps(clip_planes, clip_count, pc.m_pose * p_local))
                 continue;
 
-            if ((to_p - depth * dir).squaredNorm() > radius_sq)
-                continue;
-
-            best_depth = depth;
-            out = p;
-            found = true;
+            picker.test(pose * p_local);
         }
     }
 
-    return found;
-}
-
-void measure_gui()
-{
-    ImGui::Begin("Measure distance", &is_measure_gui);
-
-    if (ImGui::Checkbox("Pick points", &measure_tool.picking))
+    if (!picker.found())
     {
-        measure_tool.press_pending = false;
-        SetMouseCursor(measure_tool.picking ? MOUSE_CURSOR_CROSSHAIR : MOUSE_CURSOR_DEFAULT);
+        spdlog::info("Measure: no visible point under cursor");
+        return false;
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Left click (without dragging) on the point cloud to place a point;\nevery 2 points add a new measurement");
-    ImGui::SameLine();
-    if (ImGui::Button("Clear all"))
-    {
-        measure_tool.measurements.clear();
-        measure_tool.has_pending = false;
-        measure_tool.selected = -1;
-    }
-
-    ImGui::PushItemWidth(ImGuiNumberWidth);
-    ImGui::SliderFloat("Pick radius [m]", &measure_tool.pick_radius_m, 0.01f, 0.1f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::PopItemWidth();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Max distance between the click ray and the snapped point");
-
-    Eigen::Vector4d clip_planes[2];
-    if (sectionClipPlanes(clip_planes) > 0)
-        ImGui::TextColored(orangeBorder, "Section view active: only points inside the section are picked");
-
-    ImGui::Separator();
-
-    if (measure_tool.has_pending)
-    {
-        const Eigen::Vector3d& p = measure_tool.pending;
-        ImGui::Text("First point: %.3f %.3f %.3f - pick the second one", p.x(), p.y(), p.z());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Cancel"))
-            measure_tool.has_pending = false;
-    }
-
-    int to_delete = -1;
-    if (ImGui::BeginTable("measurements", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
-    {
-        ImGui::TableSetupColumn("#");
-        ImGui::TableSetupColumn("3D [m]");
-        ImGui::TableSetupColumn("XY [m]");
-        ImGui::TableSetupColumn("dZ [m]");
-        ImGui::TableSetupColumn("");
-        ImGui::TableHeadersRow();
-
-        for (int i = 0; i < static_cast<int>(measure_tool.measurements.size()); i++)
-        {
-            const Eigen::Vector3d d = measure_tool.measurements[i].b - measure_tool.measurements[i].a;
-            ImGui::PushID(i);
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            if (ImGui::Selectable(std::to_string(i + 1).c_str(), measure_tool.selected == i, ImGuiSelectableFlags_SpanAllColumns))
-                measure_tool.selected = (measure_tool.selected == i) ? -1 : i;
-            ImGui::TableSetColumnIndex(1);
-            ImGui::Text("%.3f", d.norm());
-            ImGui::TableSetColumnIndex(2);
-            ImGui::Text("%.3f", d.head<2>().norm());
-            ImGui::TableSetColumnIndex(3);
-            ImGui::Text("%.3f", d.z());
-            ImGui::TableSetColumnIndex(4);
-            if (ImGui::SmallButton("X"))
-                to_delete = i;
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-
-    if (to_delete >= 0)
-    {
-        measure_tool.measurements.erase(measure_tool.measurements.begin() + to_delete);
-        if (measure_tool.selected == to_delete)
-            measure_tool.selected = -1;
-        else if (measure_tool.selected > to_delete)
-            measure_tool.selected--;
-    }
-
-    if (measure_tool.selected >= 0)
-    {
-        const Measurement& m = measure_tool.measurements[measure_tool.selected];
-        ImGui::Separator();
-        ImGui::Text("#%d P1: %.3f %.3f %.3f", measure_tool.selected + 1, m.a.x(), m.a.y(), m.a.z());
-        ImGui::Text("#%d P2: %.3f %.3f %.3f", measure_tool.selected + 1, m.b.x(), m.b.y(), m.b.z());
-    }
-
-    ImGui::End();
-}
-
-void draw_measure_preview()
-{
-    if (!is_measure_gui)
-        return;
-
-    auto toV3 = [](const Eigen::Vector3d& v)
-    {
-        return Vector3{ static_cast<float>(v.x()), static_cast<float>(v.y()), static_cast<float>(v.z()) };
-    };
-
-    for (int i = 0; i < static_cast<int>(measure_tool.measurements.size()); i++)
-    {
-        const Measurement& m = measure_tool.measurements[i];
-        const Color col = (i == measure_tool.selected) ? YELLOW : MAGENTA;
-        DrawSphere(toV3(m.a), 0.05f, col);
-        DrawSphere(toV3(m.b), 0.05f, col);
-        DrawLine3D(toV3(m.a), toV3(m.b), col);
-    }
-
-    if (measure_tool.has_pending)
-        DrawSphere(toV3(measure_tool.pending), 0.05f, MAGENTA);
+    out = picker.point();
+    spdlog::info("Measure point: {}, {}, {}", out.x(), out.y(), out.z());
+    return true;
 }
 
 void renderMeasureLabel()
 {
-    if (!is_measure_gui)
-        return;
-
     ImGuiIO& io = ImGui::GetIO();
-    for (int i = 0; i < static_cast<int>(measure_tool.measurements.size()); i++)
-    {
-        const Measurement& m = measure_tool.measurements[i];
-        const Eigen::Vector3d mid = 0.5 * (m.a + m.b);
-        const Color col = (i == measure_tool.selected) ? YELLOW : MAGENTA;
-        drawOutlinedText(
-            TextFormat("#%d: %.3f m", i + 1, (m.b - m.a).norm()), worldToScreen(mid, io.DisplaySize.x, io.DisplaySize.y), 20, col);
-    }
-}
-
-void section_gui()
-{
-    if (!section_tool.initialized)
-    {
-        section_tool.initialized = true;
-        const Vector3& c = app_state.camera.euler.rotationCenter;
-        section_tool.slab_pose.translation() = Eigen::Vector3d(c.x, c.y, c.z);
-        for (int i = 0; i < 2; i++)
-        {
-            SectionPlane& plane = section_tool.planes[i];
-            plane.flip = (i == 1);
-            plane.local_pose.translation() = Eigen::Vector3d(0.0, 0.0, i == 0 ? -0.25 : 0.25);
-        }
-    }
-
-    ImGui::Begin("Section view", &is_section_gui);
-
-    ImGui::Checkbox("Enabled", &section_tool.enabled);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Hide points outside the section (also ignored when measuring)");
-    ImGui::SameLine();
-    ImGui::RadioButton("No gizmo", &section_tool.gizmo_plane, -1);
-    ImGui::SameLine();
-    ImGui::RadioButton("Slab", &section_tool.gizmo_plane, kSectionGizmoSlab);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Move/rotate both planes together");
-
-    ImGui::Separator();
-    for (int i = 0; i < 2; i++)
-    {
-        SectionPlane& plane = section_tool.planes[i];
-        ImGui::PushID(i);
-
-        ImGui::Checkbox("", &plane.used);
-        ImGui::SameLine();
-        ImGui::Text("Plane %d", i + 1);
-        ImGui::SameLine();
-        ImGui::RadioButton("Gizmo", &section_tool.gizmo_plane, i);
-        ImGui::SameLine();
-        ImGui::Checkbox("Flip", &plane.flip);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Swap which side of the plane is kept");
-        ImGui::SameLine();
-        if (ImGui::Button("Level"))
-            plane.local_pose.linear() = section_tool.slab_pose.linear().transpose();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Make the plane horizontal again (keeps its position)");
-
-        const Eigen::Affine3d world_pose = section_tool.planeWorldPose(i);
-        Eigen::Vector3d origin = world_pose.translation();
-        if (ImGui::InputScalarN("Origin [m]", ImGuiDataType_Double, origin.data(), 3, nullptr, nullptr, "%.3f"))
-            plane.local_pose.translation() = section_tool.slab_pose.inverse() * origin;
-
-        const Eigen::Vector3d n = world_pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
-        ImGui::Text("Kept side normal: %.3f %.3f %.3f", n.x(), n.y(), n.z());
-
-        ImGui::PopID();
-    }
-
-    ImGui::PushItemWidth(ImGuiNumberWidth);
-    ImGui::InputFloat("Plane display size [m]", &section_tool.display_half_size);
-    ImGui::PopItemWidth();
-    if (section_tool.display_half_size < 0.1f)
-        section_tool.display_half_size = 0.1f;
-
-    ImGui::End();
-}
-
-void draw_section_preview()
-{
-    if (!is_section_gui)
-        return;
-
-    const Color plane_colors[2] = { ORANGE, SKYBLUE };
-    const double s = section_tool.display_half_size;
-
-    for (int i = 0; i < 2; i++)
-    {
-        const SectionPlane& plane = section_tool.planes[i];
-        if (!plane.used)
-            continue;
-
-        auto toV3 = [](const Eigen::Vector3d& v)
-        {
-            return Vector3{ static_cast<float>(v.x()), static_cast<float>(v.y()), static_cast<float>(v.z()) };
-        };
-        const Eigen::Affine3d pose = section_tool.planeWorldPose(i);
-        const Eigen::Vector3d o = pose.translation();
-        const Eigen::Vector3d ex = pose.linear().col(0).normalized() * s;
-        const Eigen::Vector3d ey = pose.linear().col(1).normalized() * s;
-        const Eigen::Vector3d n = pose.linear().col(2).normalized() * (plane.flip ? -1.0 : 1.0);
-        const Vector3 c[4] = { toV3(o - ex - ey), toV3(o + ex - ey), toV3(o + ex + ey), toV3(o - ex + ey) };
-        const Color col = plane_colors[i];
-
-        rlDrawRenderBatchActive();
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
-        rlBegin(RL_QUADS);
-        rlColor4ub(col.r, col.g, col.b, 40);
-        for (const auto& v : c)
-            rlVertex3f(v.x, v.y, v.z);
-        rlEnd();
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-
-        for (int k = 0; k < 4; k++)
-            DrawLine3D(c[k], c[(k + 1) % 4], col);
-        DrawLine3D(toV3(o), toV3(o + n * (0.1 * s)), col);
-    }
-
-    const int gi = section_tool.gizmo_plane;
-    const bool slab = gi == kSectionGizmoSlab;
-    if (!slab && (gi < 0 || gi > 1 || !section_tool.planes[gi].used))
-        return;
-
-    const Eigen::Affine3d pose = slab ? section_tool.slab_pose : section_tool.planeWorldPose(gi);
-    float m[16];
-    const Eigen::Matrix4f mf = pose.matrix().cast<float>();
-    std::copy(mf.data(), mf.data() + 16, m);
-
-    ImGuiIO& io = ImGui::GetIO();
-    ImGuizmo::BeginFrame();
-    ImGuizmo::Enable(true);
-    ImGuizmo::SetRect(0, 0, io.DisplaySize.x, io.DisplaySize.y);
-    ImGuizmo::PushID("section_plane");
-
-    bool changed;
-    if (!app_state.camera.isOrtho)
-    {
-        Matrix projMat = rlGetMatrixProjection();
-        Matrix modelMat = rlGetMatrixModelview();
-        float projection[16] = { projMat.m0, projMat.m1, projMat.m2,  projMat.m3,  projMat.m4,  projMat.m5,  projMat.m6,  projMat.m7,
-                                 projMat.m8, projMat.m9, projMat.m10, projMat.m11, projMat.m12, projMat.m13, projMat.m14, projMat.m15 };
-        float modelview[16] = {
-            modelMat.m0, modelMat.m1, modelMat.m2,  modelMat.m3,  modelMat.m4,  modelMat.m5,  modelMat.m6,  modelMat.m7,
-            modelMat.m8, modelMat.m9, modelMat.m10, modelMat.m11, modelMat.m12, modelMat.m13, modelMat.m14, modelMat.m15
-        };
-        changed = ImGuizmo::Manipulate(modelview, projection, ImGuizmo::TRANSLATE | ImGuizmo::ROTATE, ImGuizmo::LOCAL, m, nullptr);
-    }
-    else
-    {
-        changed = ImGuizmo::Manipulate(
-            app_state.camera.orthoGizmoView,
-            app_state.camera.orthoProjection,
-            ImGuizmo::TRANSLATE_X | ImGuizmo::TRANSLATE_Y | ImGuizmo::ROTATE_Z,
-            ImGuizmo::WORLD,
-            m,
-            nullptr);
-    }
-
-    ImGuizmo::PopID();
-
-    if (changed)
-    {
-        const Eigen::Affine3d new_pose(Eigen::Map<const Eigen::Matrix4f>(m).cast<double>());
-        if (slab)
-            section_tool.slab_pose = new_pose;
-        else
-            section_tool.planes[gi].local_pose = section_tool.slab_pose.inverse() * new_pose;
-    }
+    for (const auto& label : measure_tool.labels())
+        drawOutlinedText(label.text.c_str(), worldToScreen(label.position, io.DisplaySize.x, io.DisplaySize.y), 20, label.color);
 }
 
 // Commits a drag that is still in progress if its gizmo won't be processed
@@ -5576,8 +5235,8 @@ void display()
     // individually call scan_renderer.rebuild()).
     scan_renderer.syncPoses(session.point_clouds_container.point_clouds);
 
-    Eigen::Vector4d clip_planes[2];
-    scan_renderer.setClipPlanes(clip_planes, sectionClipPlanes(clip_planes));
+    Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+    scan_renderer.setClipPlanes(clip_planes, section_tool.clipPlanes(clip_planes));
 
     ImGuiIO& io = ImGui::GetIO();
     // GetRenderWidth/Height(), not io.DisplaySize: the GL viewport must be
@@ -6046,6 +5705,9 @@ void display()
             point_cloud.point_size = app_state.point_size;
     }
 
+    if (raylib_widgets::isSettingsShortcutPressed())
+        is_settings_gui = !is_settings_gui;
+
     // No synthetic key/Ctrl release after handling a shortcut here: rlImGui
     // only forwards modifier edges, so a faked Ctrl release is never undone
     // while Ctrl stays held, and the next key press falls through to the
@@ -6066,7 +5728,7 @@ void display()
         is_loop_closure_gui = !is_loop_closure_gui;
 
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false))
-        is_measure_gui = !is_measure_gui;
+        measure_tool.open = !measure_tool.open;
 
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
         openSession();
@@ -6908,11 +6570,11 @@ void display()
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Define new coordinate frame from 3 picked points and transform all clouds");
 
-                ImGui::MenuItem("Measure distance", SHORTCUT_CTRL "+M", &is_measure_gui);
+                ImGui::MenuItem("Measure distance", SHORTCUT_CTRL "+M", &measure_tool.open);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Pick 2 points on the point cloud and measure the distance between them");
 
-                ImGui::MenuItem("Section view", nullptr, &is_section_gui);
+                ImGui::MenuItem("Section view", nullptr, &section_tool.open);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Cut the point cloud with 2 planes and keep only the section between them");
 
@@ -7253,7 +6915,7 @@ void display()
 
             ImGui::Separator();
 
-            ImGui::MenuItem("Settings", nullptr, &is_settings_gui);
+            ImGui::MenuItem("Settings", raylib_widgets::kSettingsShortcut, &is_settings_gui);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Show power user settings window with more parameters");
 
@@ -7401,18 +7063,14 @@ void display()
         SetMouseCursor(MOUSE_CURSOR_DEFAULT);
     }
 
-    if (is_section_gui)
-        section_gui();
-
-    if (is_measure_gui)
     {
-        measure_gui();
+        const Vector3& c = app_state.camera.euler.rotationCenter;
+        section_tool.gui(Eigen::Vector3d(c.x, c.y, c.z));
     }
-    else if (measure_tool.picking)
+
     {
-        measure_tool.picking = false;
-        measure_tool.press_pending = false;
-        SetMouseCursor(MOUSE_CURSOR_DEFAULT);
+        Eigen::Vector4d clip_planes[raylib_widgets::SectionTool::kPlaneCount];
+        measure_tool.gui(section_tool.clipPlanes(clip_planes) > 0 ? "Section view active: only points inside the section are picked" : "");
     }
 
     raylib_widgets::showEulerCenterOfRotationWindow(cor_gui, app_state.camera, xText, yText, zText);
@@ -7420,8 +7078,8 @@ void display()
     raylib_widgets::ShowInfoWindow(app_state.info_gui, infoLines, appShortcuts, HDMAPPING_CONFIGURE_PROJECT_VERSION, __DATE__);
 
     draw_translate_preview();
-    draw_measure_preview();
-    draw_section_preview();
+    measure_tool.draw3D();
+    section_tool.draw3D(app_state.camera);
 
     // 3D drawing is done -- switch to the 2D screen-space projection the
     // mini-compass (DrawLineEx/DrawText) and rlImGuiEnd()'s UI render both
@@ -7694,40 +7352,9 @@ void mouse(int glut_button, int state, int x, int y)
             return;
         }
 
-        if (glut_button == GLUT_LEFT_BUTTON && measure_tool.picking && !io.KeyCtrl && !io.KeyShift)
+        if (glut_button == GLUT_LEFT_BUTTON && measure_tool.isPicking() && !io.KeyCtrl && !io.KeyShift)
         {
-            if (state == GLUT_DOWN)
-            {
-                measure_tool.press_pending = true;
-                measure_tool.press_x = x;
-                measure_tool.press_y = y;
-            }
-            else if (state == GLUT_UP && measure_tool.press_pending)
-            {
-                measure_tool.press_pending = false;
-                if (std::abs(x - measure_tool.press_x) <= measure_tool.max_click_drag_px &&
-                    std::abs(y - measure_tool.press_y) <= measure_tool.max_click_drag_px)
-                {
-                    Eigen::Vector3d p;
-                    if (pickCloudPoint(x, y, p))
-                    {
-                        if (!measure_tool.has_pending)
-                        {
-                            measure_tool.pending = p;
-                            measure_tool.has_pending = true;
-                        }
-                        else
-                        {
-                            measure_tool.measurements.push_back({ measure_tool.pending, p });
-                            measure_tool.has_pending = false;
-                            measure_tool.selected = static_cast<int>(measure_tool.measurements.size()) - 1;
-                        }
-                        spdlog::info("Measure point: {}, {}, {}", p.x(), p.y(), p.z());
-                    }
-                    else
-                        spdlog::info("Measure: no visible point under cursor");
-                }
-            }
+            measure_tool.onLeftButton(state == GLUT_DOWN, x, y, pickCloudPoint);
         }
 
         if ((glut_button == GLUT_MIDDLE_BUTTON || glut_button == GLUT_LEFT_BUTTON) && state == GLUT_DOWN && (io.KeyCtrl || io.KeyShift))
@@ -8038,6 +7665,7 @@ int main(int argc, char* argv[])
         // search for available geoid models in the system and populate the menu
         geoids = GNSS::get_available_geoids();
 
+        [[maybe_unused]] ProcessingActivity activity;
         initGL(&argc, argv, winTitle, display, mouse);
 
         if (argc > 1)

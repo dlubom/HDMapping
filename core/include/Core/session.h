@@ -3,6 +3,7 @@
 #include <Core/point_clouds.h>
 
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <Core/control_points.h>
@@ -13,7 +14,6 @@ class Session
 {
 public:
     Session() = default;
-    ~Session() = default;
 
     PointClouds point_clouds_container;
     std::string working_directory = "";
@@ -38,10 +38,18 @@ public:
     static bool is_point_cloud_file(const std::string& file_name);
     bool save(
         const std::string& file_name, const std::string& poses_file_name, const std::string& initial_poses_file_name, bool is_subsession);
-    void fill_session_from_worker_data(
+    //! Replaces the point clouds with the nodes' cache files. On a file that cannot be read: false, @p error names the file
+    //! and the session has no point clouds.
+    bool fill_session_from_worker_data(
         const std::vector<WorkerData>& worker_data,
         bool save_selected,
         bool filter_on_export,
         bool apply_pose,
-        double threshould_output_filter);
+        double threshould_output_filter,
+        std::string& error);
 };
+
+// Step 3 moves sessions into its SessionStore when loading them, and into a std::vector for functions that take one. A
+// user-declared destructor in Session or any of its members removes the implicit move, so each of these would copy
+// all points of every session.
+static_assert(std::is_nothrow_move_constructible_v<Session>, "Session must stay cheaply movable");
