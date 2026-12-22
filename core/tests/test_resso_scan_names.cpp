@@ -57,3 +57,25 @@ TEST_CASE("Saving and reloading poses preserves large translations")
     CHECK(scan.m_pose.translation().x() - 456789.123 == 0.0);
     CHECK(fs::remove(file));
 }
+
+TEST_CASE("RESSO rejects initial poses from a subsession with fewer scans")
+{
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto file = dir / ("subsession-" + std::to_string(stamp) + ".mri");
+
+    PointClouds scans;
+    scans.point_clouds.resize(2);
+    auto& first = scans.point_clouds[0];
+    first.file_name = "scan_0.laz";
+    first.m_initial_pose.setIdentity();
+    first.m_pose.translation().x() = 5;
+    scans.point_clouds[1].file_name = "scan_1.laz";
+    scans.point_clouds[1].visible = false;
+    REQUIRE(scans.save_poses(file.string(), true));
+
+    CHECK_FALSE(scans.update_initial_poses_from_RESSO(dir.string(), file.string()));
+    CHECK(first.m_initial_pose.translation().x() == 0);
+    CHECK(fs::remove(file));
+}
