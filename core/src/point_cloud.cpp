@@ -273,37 +273,12 @@ void build_rgd_job(
 {
     for (uint64_t ii = job->index_begin_inclusive; ii < job->index_end_exclusive; ii++)
     {
-        uint64_t ind = ii;
-        if (ind == 0)
-        {
-            uint64_t index_of_bucket = (*index_pair)[ind].index_of_bucket;
-            uint64_t index_of_bucket_1 = (*index_pair)[ind + 1].index_of_bucket;
-
-            (*buckets)[index_of_bucket].index_begin = ind;
-            if (index_of_bucket != index_of_bucket_1)
-            {
-                (*buckets)[index_of_bucket].index_end = ind + 1;
-                (*buckets)[index_of_bucket_1].index_end = ind + 1;
-            }
-        }
-        else if (ind == (*buckets).size() - 1)
-        {
-            if ((*index_pair)[ind].index_of_bucket < (*buckets).size())
-            {
-                (*buckets)[(*index_pair)[ind].index_of_bucket].index_end = ind + 1;
-            }
-        }
-        else if (ind + 1 < (*index_pair).size())
-        {
-            uint64_t index_of_bucket = (*index_pair)[ind].index_of_bucket;
-            uint64_t index_of_bucket_1 = (*index_pair)[ind + 1].index_of_bucket;
-
-            if (index_of_bucket != index_of_bucket_1)
-            {
-                (*buckets)[index_of_bucket].index_end = ind + 1;
-                (*buckets)[index_of_bucket_1].index_begin = ind + 1;
-            }
-        }
+        const auto bucket = (*index_pair)[ii].index_of_bucket;
+        // Only the first and last points of each sorted run write its half-open range.
+        if (ii == 0 || (*index_pair)[ii - 1].index_of_bucket != bucket)
+            (*buckets)[bucket].index_begin = ii;
+        if (ii + 1 == index_pair->size() || (*index_pair)[ii + 1].index_of_bucket != bucket)
+            (*buckets)[bucket].index_end = ii + 1;
     }
 }
 

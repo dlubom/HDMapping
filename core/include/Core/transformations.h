@@ -10,6 +10,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#include <cmath>
+#include <limits>
 #include <random>
 
 inline double deg2rad(double deg)
@@ -30,36 +32,22 @@ inline TaitBryanPose pose_tait_bryan_from_affine_matrix(const Eigen::Affine3d& m
     pose.py = m(1, 3);
     pose.pz = m(2, 3);
 
-    if (m(0, 2) < 1)
+    // At gimbal lock a rounded sin(fi) can be just inside (-1, 1). The first two entries
+    // of row zero scale with cos(fi), so their ratio no longer determines yaw reliably.
+    constexpr double roundoff = 4 * std::numeric_limits<double>::epsilon();
+    if (std::abs(m(0, 2)) < 1 && (std::abs(m(0, 0)) > roundoff || std::abs(m(0, 1)) > roundoff))
     {
-        if (m(0, 2) > -1)
-        {
-            // case 1
-            pose.fi = asin(m(0, 2));
-            pose.om = atan2(-m(1, 2), m(2, 2));
-            pose.ka = atan2(-m(0, 1), m(0, 0));
-
-            return pose;
-        }
-        else // r02 = −1
-        {
-            // case 2
-            // not a unique solution: thetaz − thetax = atan2 ( r10 , r11 )
-            pose.fi = -M_PI / 2.0;
-            pose.om = -atan2(m(1, 0), m(1, 1));
-            pose.ka = 0;
-            return pose;
-        }
+        pose.fi = asin(m(0, 2));
+        pose.om = atan2(-m(1, 2), m(2, 2));
+        pose.ka = atan2(-m(0, 1), m(0, 0));
     }
     else
     {
-        // case 3
-        // r02 = +1
-        // not a unique solution: thetaz + thetax = atan2 ( r10 , r11 )
-        pose.fi = M_PI / 2.0;
-        pose.om = atan2(m(1, 0), m(1, 1));
+        // Only roll +/- yaw is determined. Set yaw to zero and recover the combined angle.
+        const double sign = m(0, 2) < 0 ? -1.0 : 1.0;
+        pose.fi = sign * M_PI / 2.0;
+        pose.om = sign * atan2(m(1, 0), m(1, 1));
         pose.ka = 0.0;
-        return pose;
     }
 
     return pose;
