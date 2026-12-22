@@ -396,8 +396,9 @@ bool PointClouds::update_initial_poses_from_RESSO(const std::string& folder_with
                 }
             }
         }
+        return true;
     }
-    return true;
+    return false;
 }
 
 bool PointClouds::load_eth(
