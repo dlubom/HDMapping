@@ -121,6 +121,16 @@ struct LidarOdometryParams
     double imu_offset_qy = 0.0;
     double imu_offset_qz = 0.0;
 
+    // Frame mounting angles [deg]: rotation from the LiDAR frame to the body frame.
+    // roll -> about body X, pitch -> about body Y. Applied to points and IMU during load.
+    double angle_frame_roll_deg = 0.0;
+    double angle_frame_pitch_deg = 0.0;
+    // If true, roll/pitch are estimated from the accelerometer of the first rest window
+    // (IMU still in LiDAR frame, before rotate_imu); the two fields above become outputs.
+    bool angle_frame_auto = false;
+    double angle_frame_auto_rest_s = 10.0; // duration of the initial rest window [s]
+    int angle_frame_auto_min_samples = 100; // min IMU samples in that window
+
     // AHRS type selection: false = Fusion (Madgwick, default), true = VQF
     bool use_vqf = false;
 
@@ -288,6 +298,25 @@ struct LidarOdometryParams
     bool ablation_study_use_anisotropic_weighting = true;
 };
 
+// Rotation from the LiDAR frame to the body frame from the mounting angles [deg].
+// body <- lidar: R = Ry(pitch) * Rx(roll).
+inline Eigen::Affine3d build_lidar_to_body(const LidarOdometryParams& p)
+{
+    const double r = p.angle_frame_roll_deg * M_PI / 180.0;
+    const double q = p.angle_frame_pitch_deg * M_PI / 180.0;
+    Eigen::Affine3d T = Eigen::Affine3d::Identity();
+    T.linear() = (Eigen::AngleAxisd(q, Eigen::Vector3d::UnitY()) * Eigen::AngleAxisd(r, Eigen::Vector3d::UnitX())).toRotationMatrix();
+    return T;
+}
+
+// Quaternion for imu_offset_q* from the same angles (identity when both are 0).
+inline Eigen::Quaterniond build_imu_offset_from_frame_angles(const LidarOdometryParams& p)
+{
+    Eigen::Quaterniond q(build_lidar_to_body(p).linear());
+    q.normalize();
+    return q;
+}
+
 inline VQFParams buildVQFParams(const LidarOdometryParams& p)
 {
     VQFParams vp;
@@ -443,6 +472,8 @@ void rotate_imu(
 //! @param calibrations - map of calibrations for each scanner key is scanner id.
 //! @param rings - if not null, receives each returned point's laser ring, read from the
 //! uint16 LAS extra-bytes attribute "ring" (0 for every point when the file has none)
+//! @param keep_every - only every keep_every-th point record of the file is considered, the others are skipped
+//! before any other filter; 1 keeps all
 //! @return vector of points of @ref Point3Di type
 std::vector<Point3Di> load_point_cloud(
     const std::string& lazFile,
@@ -450,7 +481,8 @@ std::vector<Point3Di> load_point_cloud(
     double filter_threshold_xy_inner,
     double filter_threshold_xy_outer,
     const std::unordered_map<int, Eigen::Affine3d>& calibrations,
-    std::vector<uint16_t>* rings = nullptr);
+    std::vector<uint16_t>* rings = nullptr,
+    size_t keep_every = 1);
 
 //! A stretch of time without LiDAR points, in seconds.
 struct LidarGap

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0.0)
 
-project(hd-mapping VERSION 0.108.0)
+project(hd-mapping VERSION 0.109.0)
 
 # Common settings
 set(CMAKE_CXX_STANDARD 20)
@@ -160,6 +160,7 @@ if(BUILD_WITH_UTILITY_APPLICATION)
     add_subdirectory(apps/concatenate_multi_livox)
     add_subdirectory(apps/camera_lidar_calibration)
     add_subdirectory(apps/camera_lidar_intrinsics_calib)
+    add_subdirectory(apps/downsample)
 endif()
 
 # NOTE(mwlasiuk) : disable warnings for third party libraries so they do not pollute build logs

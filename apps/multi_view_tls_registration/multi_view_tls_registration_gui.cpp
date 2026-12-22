@@ -47,6 +47,7 @@
 #include <Core/observation_picking.h>
 #include <Core/pfd_wrapper.hpp>
 #include <Core/pose_graph_slam.h>
+#include <Core/processing_activity.h>
 #include <Core/raylib_render.hpp>
 #include <Core/registration_plane_feature.h>
 #include <Core/session.h>
@@ -3208,7 +3209,11 @@ std::string saveSession(std::string output_file_name = "")
         session.save(output_file_name, poses_file_name, initial_poses_file_name, false);
         writeGnssTumToSessionFile(output_file_name, tls_registration.gnss, tls_registration.tum);
         spdlog::info("Saving result to: '{}'", poses_file_name);
-        session.point_clouds_container.save_poses(poses_file_name, false);
+        if (!session.point_clouds_container.save_poses(poses_file_name, false))
+        {
+            pfd::message("Save session as", "Failed to write poses to:\n" + poses_file_name, pfd::choice::ok, pfd::icon::error).result();
+            return "";
+        }
 
         try
         {
@@ -3364,9 +3369,9 @@ void finalizeScanSession(const std::string& sourceDir, bool fillInSession)
                     }
                     outfile.close();
                 }
+                // call 2nd time to update filename of copied LAZes
+                saveSession(output_file_name);
             }
-            // call 2nd time to update filename of copied LAZes
-            saveSession(output_file_name);
 
             [[maybe_unused]] pfd::message message(
                 "Information",
@@ -3467,7 +3472,15 @@ void loadE57Files(const std::vector<std::string>& input_file_names, bool fillInS
             pc.e57_scan_index = static_cast<int>(si);
             pc.points_local = std::move(scan.points);
             pc.intensities = std::move(scan.intensities);
-            pc.colors = std::move(scan.colors);
+            pc.colors.reserve(scan.colors.size());
+            for (const Eigen::Vector3d& c : scan.colors)
+            {
+                pc.colors.push_back(
+                    { static_cast<uint8_t>(std::lround(std::clamp(c.x(), 0.0, 1.0) * 255.0)),
+                      static_cast<uint8_t>(std::lround(std::clamp(c.y(), 0.0, 1.0) * 255.0)),
+                      static_cast<uint8_t>(std::lround(std::clamp(c.z(), 0.0, 1.0) * 255.0)) });
+            }
+            std::vector<Eigen::Vector3d>().swap(scan.colors);
             pc.timestamps = std::move(scan.timestamps);
 
             // exportLaz() and PointCloud::decimate() index intensities/timestamps
@@ -3714,6 +3727,10 @@ void saveSessionAsE57()
 
     std::vector<mandeye::e57io::E57WriteScan> scans;
     scans.reserve(session.point_clouds_container.point_clouds.size());
+    // Black colours for clouds read from LAS without RGB, which used to be stored as black. Reserved up front so the
+    // pointers in `scans` stay valid.
+    std::vector<std::vector<std::array<uint8_t, 3>>> black_colors;
+    black_colors.reserve(session.point_clouds_container.point_clouds.size());
     for (const auto& pc : session.point_clouds_container.point_clouds)
     {
         mandeye::e57io::E57WriteScan s;
@@ -3724,6 +3741,8 @@ void saveSessionAsE57()
             s.intensities = &pc.intensities;
         if (pc.colors.size() == pc.points_local.size())
             s.colors = &pc.colors;
+        else if (pc.las_without_rgb)
+            s.colors = &black_colors.emplace_back(pc.points_local.size(), std::array<uint8_t, 3>{ 0, 0, 0 });
         if (pc.timestamps.size() == pc.points_local.size())
             s.timestamps = &pc.timestamps;
 
@@ -3797,7 +3816,11 @@ void saveSubsession()
         session.save(fs::path(output_file_name).string(), poses_file_name, initial_poses_file_name, true);
         writeGnssTumToSessionFile(fs::path(output_file_name).string(), tls_registration.gnss, tls_registration.tum);
         spdlog::info("Saving poses to: '{}'", poses_file_name);
-        session.point_clouds_container.save_poses(fs::path(poses_file_name).string(), true);
+        if (!session.point_clouds_container.save_poses(fs::path(poses_file_name).string(), true))
+        {
+            pfd::message("Save subsession", "Failed to write poses to:\n" + poses_file_name, pfd::choice::ok, pfd::icon::error).result();
+            return;
+        }
 
         try
         {
@@ -7642,6 +7665,7 @@ int main(int argc, char* argv[])
         // search for available geoid models in the system and populate the menu
         geoids = GNSS::get_available_geoids();
 
+        [[maybe_unused]] ProcessingActivity activity;
         initGL(&argc, argv, winTitle, display, mouse);
 
         if (argc > 1)

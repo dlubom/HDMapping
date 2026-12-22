@@ -1,0 +1,32 @@
+#include "resource.h"
+#include "downsample_version.h"
+
+IDI_ICON1               ICON                    "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION DOWNSAMPLE_VERSION_RESOURCE
+ PRODUCTVERSION DOWNSAMPLE_VERSION_RESOURCE
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004
+ FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Mandeye\0"
+            VALUE "FileDescription", "HDMapping Downsample\0"
+            VALUE "FileVersion", DOWNSAMPLE_VERSION
+            VALUE "InternalName", "Downsample\0"
+            VALUE "LegalCopyright", "(c) 2026 github.com/MapsHD/HDMapping\0"
+            VALUE "OriginalFilename", "downsample.exe\0"
+            VALUE "ProductVersion", DOWNSAMPLE_VERSION
+            VALUE "ProgramID", "github.com/MapsHD/HDMapping\0"
+            VALUE "ProductName", "HDMapping Downsample\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 0x04B0
+    END
+END
