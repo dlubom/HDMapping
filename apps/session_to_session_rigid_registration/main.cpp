@@ -1,6 +1,9 @@
 #include <Core/export_laz.h>
 #include <Core/session.h>
 #include <Eigen/SVD>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -229,15 +232,24 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    char* end = nullptr;
+    errno = 0;
+    const double bucket_size = std::strtod(argv[4], &end);
+    if (end == argv[4] || *end != '\0' || errno == ERANGE || !std::isfinite(bucket_size) || bucket_size <= 0.0)
+    {
+        std::cerr << "Invalid downsampling bucket size '" << argv[4] << "'. Expected a positive finite number." << std::endl;
+        return 1;
+    }
+
     Session session_target;
-    if (!session_target.load(argv[1], true, atof(argv[4]), atof(argv[4]), atof(argv[4]), false))
+    if (!session_target.load(argv[1], true, bucket_size, bucket_size, bucket_size, false))
     {
         std::cerr << "Error loading session target." << std::endl;
         return 1;
     }
 
     Session session_source;
-    if (!session_source.load(argv[2], true, atof(argv[4]), atof(argv[4]), atof(argv[4]), false))
+    if (!session_source.load(argv[2], true, bucket_size, bucket_size, bucket_size, false))
     {
         std::cerr << "Error loading session source." << std::endl;
         return 1;
