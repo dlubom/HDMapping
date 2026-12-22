@@ -141,3 +141,15 @@ TEST_CASE("Session paths survive moving the session folder")
     touch(after / "lio_result_0" / "scan_lio_0.laz");
     CHECK(samePath(resolveSessionPath(stored, (after / "session.mjs").string()), after / "lio_result_0" / "scan_lio_0.laz"));
 }
+
+TEST_CASE("resolveProjectPath: a missing project-relative path falls back to the current folder")
+{
+    TempDir tmp;
+    const fs::path project = tmp.path / "projects" / "project.mjp";
+    const fs::path stored = fs::path("lio_result_0") / "session.mjs";
+    touch(project);
+    touch(tmp.path / stored);
+    CurrentDir cwd(tmp.path);
+
+    CHECK(samePath(resolveProjectPath(stored.string(), project.string()), tmp.path / stored));
+}
