@@ -1482,7 +1482,7 @@ void PointCloud::decimate(double bucket_x, double bucket_y, double bucket_z)
     std::vector<double> n_timestamps;
     std::vector<std::array<uint8_t, 3>> n_colors;
 
-    for (size_t i = 0; i < ip.size(); i++)
+    for (int i = 0; i < ip.size(); i++)
     {
         if (i == 0 || ip[i - 1].index_of_bucket != ip[i].index_of_bucket)
         {
