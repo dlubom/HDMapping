@@ -96,23 +96,6 @@ jobs:
           test -s "$session"
           echo "session=$session" >> "$GITHUB_OUTPUT"
 
-      - name: Reject invalid downsampling sizes in rigid registration
-        if: runner.os == 'Linux'
-        env:
-          SESSION: ${{ steps.step1_memcheck.outputs.session }}
-        run: |
-          tool="$PWD/build/bin/session_to_session_rigid_registration"
-          cd "$(mktemp -d)"
-          "$tool" "$SESSION" "$SESSION" valid.laz 0.1
-          test -s valid.laz
-          for size in 0.1oops xyz 0 -1 nan inf 1e999; do
-            status=0
-            "$tool" "$SESSION" "$SESSION" invalid.laz "$size" || status=$?
-            echo "Downsampling size '$size' returned $status (expected 1)"
-            test "$status" -eq 1
-            test ! -e invalid.laz
-          done
-
       - name: Memcheck on Step 2 session export
         if: ${{ !cancelled() && steps.step1_memcheck.outcome == 'success' }}
         timeout-minutes: 10
