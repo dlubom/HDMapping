@@ -1,5 +1,7 @@
 # Repository management utilities
 
+* `check_gui_display.sh` — run `bash scripts/check_gui_display.sh` inside the Linux GUI display to check X11 and OpenGL. On the fork, dispatch `build.yml` on a `gui-sanitizers/p*` branch with `gui=build` for the five sanitizer binaries. The isolated `no-display` and `legacy-gl` controls should fail before compilation.
+
 * `run_clang_format.py` — runs `clang-format` on all C/C++ source and header files located in:
 
   * `core`

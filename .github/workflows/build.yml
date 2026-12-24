@@ -2,6 +2,14 @@ name: Build
 
 on:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      gui:
+        description: Linux GUI build or isolated display control (expected failure)
+        required: true
+        type: choice
+        default: build
+        options: [build, no-display, legacy-gl]
 
 permissions:
   contents: read
@@ -11,6 +19,7 @@ env:
 
 jobs:
   build:
+    if: inputs.gui == ''
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
@@ -145,9 +154,10 @@ jobs:
           if-no-files-found: error
 
   sanitizers:
+    if: inputs.gui == ''
     name: Ubuntu Clang (ASan, UBSan, LSan)
     runs-on: ubuntu-24.04
-    env:
+    env: &sanitizer-env
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -157,7 +167,8 @@ jobs:
       - *linux-dependencies
       - *build-tools
 
-      - name: Configure Clang sanitizers
+      - &configure-sanitizers
+        name: Configure Clang sanitizers
         env:
           CC: clang-18
           CXX: clang++-18
@@ -191,3 +202,80 @@ jobs:
           cp "$raw"/{imu000{0,1}.csv,lidar000{0,1}.{laz,sn},status000{0,1}.json} "$sample/"
           build/bin/lidar_odometry_step_1 "$sample"
           test -s "$sample/lio_result_0/session.mjs"
+
+  gui:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.gui != '' &&
+      github.repository == 'dlubom/HDMapping' && startsWith(github.ref, 'refs/heads/gui-sanitizers/p')
+    name: Linux GUI (${{ inputs.gui }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: *sanitizer-env
+    steps:
+      - *checkout
+      - name: Install virtual display
+        run: |
+          sudo apt-get update --allow-releaseinfo-change
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils mesa-utils libgl1-mesa-dri
+
+      - name: Check X11 and OpenGL
+        shell: bash
+        env:
+          PROBE: ${{ inputs.gui }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LC_ALL: C
+        run: |
+          mkdir evidence
+          git rev-parse HEAD | tee evidence/commit.txt
+          dpkg-query -W xvfb xauth x11-utils mesa-utils libgl1-mesa-dri | tee evidence/display-packages.txt
+          case "$PROBE" in
+            no-display) env -u DISPLAY bash scripts/check_gui_display.sh ;;
+            legacy-gl) MESA_GL_VERSION_OVERRIDE=2.1 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" bash scripts/check_gui_display.sh ;;
+            build) xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" bash scripts/check_gui_display.sh ;;
+            *) exit 2 ;;
+          esac 2>&1 | tee evidence/display.log
+
+      - *linux-dependencies
+      - *build-tools
+      - name: Record Linux build environment
+        shell: bash
+        run: |
+          {
+            uname -a
+            cat /etc/os-release
+            lscpu
+            free -h
+            cmake --version
+            clang++-18 --version
+            "$ASAN_SYMBOLIZER_PATH" --version
+            ld --version
+            git submodule status
+            dpkg-query -W
+          } > evidence/environment.txt
+          echo "CMAKE_EXPORT_COMPILE_COMMANDS=ON" >> "$GITHUB_ENV"
+      - *configure-sanitizers
+      - name: Build five GUI targets and collect binaries
+        shell: bash
+        run: |
+          targets=(mandeye_raw_data_viewer lidar_odometry_step_1 mandeye_single_session_viewer
+                   multi_view_tls_registration_step_2 multi_session_registration_step_3)
+          cp build/{CMakeCache.txt,compile_commands.json} evidence/
+          cmake --build build --parallel 2 --verbose --target "${targets[@]}" 2>&1 | tee evidence/build.log
+          mkdir evidence/bin
+          for target in "${targets[@]}"; do
+            cp "build/bin/$target" evidence/bin/
+            file "build/bin/$target"
+            nm --defined-only "build/bin/$target" | awk '/ (__asan_init|__ubsan_handle_type_mismatch_v1|__lsan_do_leak_check)$/'
+          done | tee evidence/elf.txt
+          # Keep each GUI translation unit for independent inspection of sanitizer calls and line tables.
+          cp build/apps/*/CMakeFiles/*.dir/{mandeye_raw_data_viewer,lidar_odometry_gui,mandeye_single_session_viewer,multi_view_tls_registration_gui,multi_session_registration}.cpp.o evidence/
+          (cd evidence && sha256sum bin/* *.cpp.o > SHA256SUMS)
+
+      - name: Save GUI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-gui-${{ inputs.gui }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
