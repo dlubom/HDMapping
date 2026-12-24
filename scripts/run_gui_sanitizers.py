@@ -52,6 +52,19 @@ def sample(pid):
         return None  # The process can exit between reads.
 
 
+def sanitizer_options(destination):
+    options = {
+        "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
+        "LSAN_OPTIONS": "exitcode=23",
+        "ASAN_SYMBOLIZER_PATH": "/usr/bin/llvm-symbolizer-18",
+    }
+    for key in options:
+        options[key] = os.environ.get(key, options[key])
+    options["ASAN_OPTIONS"] += f":verbosity=1:log_path={destination}"
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", choices=("file", "stdout", "stderr"), default="file")
@@ -63,15 +76,7 @@ def main():
     directory = args.directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     destination = directory / "sanitizer" if args.log == "file" else args.log
-    options = {
-        "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
-        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
-        "LSAN_OPTIONS": "exitcode=23",
-        "ASAN_SYMBOLIZER_PATH": "/usr/bin/llvm-symbolizer-18",
-    }
-    for key in options:
-        options[key] = os.environ.get(key, options[key])
-    options["ASAN_OPTIONS"] += f":verbosity=1:log_path={destination}"
+    options = sanitizer_options(destination)
 
     samples = []
     start = time.monotonic()

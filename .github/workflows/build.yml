@@ -9,7 +9,7 @@ on:
         required: true
         type: choice
         default: build
-        options: [build, no-display, legacy-gl, reports]
+        options: [build, no-display, legacy-gl, reports, window]
 
 permissions:
   contents: read
@@ -205,7 +205,7 @@ jobs:
 
   gui:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.gui != '' && inputs.gui != 'reports' &&
+      github.event_name == 'workflow_dispatch' && inputs.gui != '' && inputs.gui != 'reports' && inputs.gui != 'window' &&
       github.repository == 'dlubom/HDMapping' && startsWith(github.ref, 'refs/heads/gui-sanitizers/p')
     name: Linux GUI (${{ inputs.gui }})
     runs-on: ubuntu-24.04
@@ -334,6 +334,72 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-reports-${{ matrix.probe }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  gui-window:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.gui == 'window' &&
+      github.repository == 'dlubom/HDMapping' && startsWith(github.ref, 'refs/heads/gui-sanitizers/p')
+    name: Linux window (${{ matrix.probe }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [slow, stall, focus]
+    env: *sanitizer-env
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build isolated X11 window
+        shell: bash
+        run: |
+          mkdir evidence
+          git rev-parse HEAD | tee evidence/commit.txt
+          packages=(xvfb xauth x11-utils mesa-utils libgl1-mesa-dri libx11-dev python3-xlib python3-pil gdb)
+          sudo apt-get update --allow-releaseinfo-change
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          {
+            uname -a
+            cat /etc/os-release
+            lscpu
+            free -h
+            dpkg-query -W "${packages[@]}"
+            /usr/bin/python3 --version
+            clang++-18 --version
+            "$ASAN_SYMBOLIZER_PATH" --version
+          } > evidence/environment.txt
+          clang++-18 -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g1 -DNDEBUG -std=gnu++20 \
+            scripts/gui_window_probe.cpp -o evidence/probe -lX11 -pthread
+          sha256sum evidence/probe scripts/{gui_window_probe.cpp,run_gui_window.py,run_gui_sanitizers.py,check_gui_display.sh} > evidence/inputs.sha256
+
+      - name: Exercise window and monitor progress
+        id: primary
+        shell: bash
+        env:
+          PROBE: ${{ matrix.probe }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LC_ALL: C
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" bash -eo pipefail -c '
+            bash scripts/check_gui_display.sh | tee evidence/display.log
+            /usr/bin/python3 scripts/run_gui_window.py evidence/primary ./evidence/probe "$PROBE"'
+
+      - name: Run a fresh slow operation after failure
+        if: failure() && steps.primary.outcome == 'failure'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LC_ALL: C
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            /usr/bin/python3 scripts/run_gui_window.py evidence/after ./evidence/probe slow
+
+      - name: Save window evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-window-${{ matrix.probe }}-${{ github.run_attempt }}
           path: evidence/
           if-no-files-found: error
           retention-days: 7

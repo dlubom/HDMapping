@@ -6,6 +6,10 @@
 
 * `gui_sanitizer_probe.cpp` — isolated controls for the report runner. Dispatch `build.yml` with `gui=reports` on a fork `gui-sanitizers/p*` branch. Only `clean` should pass. Each failing job also runs a fresh clean process and keeps both results. Check the symbolized stacks and the actual process codes, including the forced-zero cases.
 
+* `gui_window_probe.cpp` — isolated X11 control for Linux. Dispatch `build.yml` with `gui=window` on a fork `gui-sanitizers/p*` branch. Only `slow` should pass. The `stall` worker waits for the driver to close a private pipe. The `focus` control transfers focus to a different process before input.
+
+* `run_gui_window.py` — under a private Xvfb, run `/usr/bin/python3 scripts/run_gui_window.py NEW_DIRECTORY ./evidence/probe slow` with the packages and probe build from the window job. Uses XRes to check ownership and XTest to drive the control. Progress extends the 1.5 s idle limit. Inspect the event log, resource samples, sanitizer logs and both GDB snapshots before interpreting a stall. Recovery and exit 0 do not clear a failure.
+
 * `run_clang_format.py` — runs `clang-format` on all C/C++ source and header files located in:
 
   * `core`
