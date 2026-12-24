@@ -607,6 +607,32 @@ std::optional<double> RunReport::recordingSeconds() const
     return recordingFirst_ && recordingLast_ ? std::optional<double>(*recordingLast_ - *recordingFirst_) : std::nullopt;
 }
 
+void RunReport::skipTrajectoryWindow(size_t index, double seconds)
+{
+    std::lock_guard lock(mutex_);
+    if (skippedWindows_ == 0 || index != lastSkippedWindow_ + 1)
+    {
+        ++trajectoryGaps_;
+        currentGapSeconds_ = 0;
+    }
+    ++skippedWindows_;
+    lastSkippedWindow_ = index;
+    missingSeconds_ += seconds;
+    currentGapSeconds_ += seconds;
+    longestGapSeconds_ = std::max(longestGapSeconds_, currentGapSeconds_);
+}
+
+std::string RunReport::trajectoryWarning() const
+{
+    std::lock_guard lock(mutex_);
+    if (!skippedWindows_)
+        return {};
+    std::ostringstream out;
+    out << "Warning: trajectory gaps due to too few LiDAR points. Skipped windows: " << skippedWindows_ << ", gaps: " << trajectoryGaps_
+        << std::fixed << std::setprecision(3) << ", missing: " << missingSeconds_ << " s, longest gap: " << longestGapSeconds_ << " s\n";
+    return out.str();
+}
+
 RunReport::Live RunReport::live() const
 {
     std::lock_guard lock(mutex_);
@@ -646,6 +672,11 @@ nlohmann::json RunReport::jsonLocked() const
         { "status", status_ },
         { "mode", mode_ },
         { "errors", errors_ },
+        { "trajectory_gaps",
+          { { "skipped_windows", skippedWindows_ },
+            { "count", trajectoryGaps_ },
+            { "total_missing_seconds", missingSeconds_ },
+            { "longest_gap_seconds", longestGapSeconds_ } } },
         { "operations", operations_ },
         { "input_recording",
           { { "source", "loaded_raw_imu_timestamps" },
@@ -708,6 +739,7 @@ std::string RunReport::summary() const
 {
     const auto report = json();
     std::ostringstream out;
+    out << trajectoryWarning();
     out << std::fixed << std::setprecision(2) << "\nTotal operations: " << report["timing"]["total_operation_wall_seconds"].get<double>()
         << " s (paused: " << report["timing"]["paused_seconds"].get<double>() << " s)\n";
     for (size_t i = 0; i < count; ++i)

@@ -87,6 +87,9 @@ public:
     double stageSeconds(Stage stage, bool excludePauses = false) const;
     void setRecordingSpan(double firstTimestamp, double lastTimestamp);
     std::optional<double> recordingSeconds() const;
+    //! Count adjacent skipped windows as one gap, summing only their own time coverage.
+    void skipTrajectoryWindow(size_t index, double seconds);
+    std::string trajectoryWarning() const;
     Live live() const;
     nlohmann::json json() const;
     std::string summary() const;
@@ -123,6 +126,8 @@ private:
     std::string operationStarted_, outcome_ = "completed";
     std::string mode_;
     std::optional<double> recordingFirst_, recordingLast_;
+    size_t skippedWindows_ = 0, lastSkippedWindow_ = 0, trajectoryGaps_ = 0;
+    double missingSeconds_ = 0, currentGapSeconds_ = 0, longestGapSeconds_ = 0;
     nlohmann::json operations_ = nlohmann::json::array();
     std::vector<std::string> errors_;
     std::array<StageData, count> stages_;
