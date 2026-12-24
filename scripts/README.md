@@ -1,5 +1,7 @@
 # Repository management utilities
 
+* `windows_lio_avx2_ab.py` — compares MSVC GENERIC and AVX2 on calibration-room trial 1 in A-B-B-A order.
+
 * `run_clang_format.py` — runs `clang-format` on all C/C++ source and header files located in:
 
   * `core`
