@@ -1,5 +1,7 @@
 # Repository management utilities
 
+* `windows_lio_avx2_ag.py` — compares MSVC GENERIC and AVX2 with Eigen SSE and no FMA on calibration-room trial 1 in A-G-G-A order.
+
 * `run_clang_format.py` — runs `clang-format` on all C/C++ source and header files located in:
 
   * `core`
