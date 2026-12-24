@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       gui:
-        description: Linux GUI build or isolated display control (expected failure)
+        description: Linux GUI build or isolated controls (negative cases fail)
         required: true
         type: choice
         default: build
-        options: [build, no-display, legacy-gl]
+        options: [build, no-display, legacy-gl, reports]
 
 permissions:
   contents: read
@@ -205,7 +205,7 @@ jobs:
 
   gui:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.gui != '' &&
+      github.event_name == 'workflow_dispatch' && inputs.gui != '' && inputs.gui != 'reports' &&
       github.repository == 'dlubom/HDMapping' && startsWith(github.ref, 'refs/heads/gui-sanitizers/p')
     name: Linux GUI (${{ inputs.gui }})
     runs-on: ubuntu-24.04
@@ -276,6 +276,64 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-gui-${{ inputs.gui }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  gui-reports:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.gui == 'reports' &&
+      github.repository == 'dlubom/HDMapping' && startsWith(github.ref, 'refs/heads/gui-sanitizers/p')
+    name: Linux reports (${{ matrix.probe }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [clean, uaf, ub, leak, uaf-zero, ub-zero, leak-zero, killed, quick]
+    env: *sanitizer-env
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build isolated probe with GUI sanitizer flags
+        shell: bash
+        run: |
+          mkdir evidence
+          git rev-parse HEAD | tee evidence/commit.txt
+          {
+            uname -a
+            cat /etc/os-release
+            lscpu
+            free -h
+            python3 --version
+            clang++-18 --version
+            "$ASAN_SYMBOLIZER_PATH" --version
+          } > evidence/environment.txt
+          clang++-18 -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g1 -DNDEBUG -std=gnu++20 \
+            scripts/gui_sanitizer_probe.cpp -o evidence/probe
+          sha256sum evidence/probe scripts/gui_sanitizer_probe.cpp scripts/run_gui_sanitizers.py > evidence/inputs.sha256
+
+      - name: Evaluate sanitizer reports
+        id: primary
+        env:
+          PROBE: ${{ matrix.probe }}
+        run: |
+          log=file
+          case "$PROBE" in
+            *-zero) export ASAN_OPTIONS="$ASAN_OPTIONS:exitcode=0" UBSAN_OPTIONS="$UBSAN_OPTIONS:exitcode=0" LSAN_OPTIONS=exitcode=0 ;;
+            uaf) log=stdout ;;
+            ub) log=stderr ;;
+          esac
+          python3 scripts/run_gui_sanitizers.py --log "$log" evidence/primary ./evidence/probe "${PROBE%-zero}"
+
+      - name: Run a fresh clean process after failure
+        if: failure() && steps.primary.outcome == 'failure'
+        run: python3 scripts/run_gui_sanitizers.py evidence/after ./evidence/probe clean
+
+      - name: Save sanitizer reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-reports-${{ matrix.probe }}-${{ github.run_attempt }}
           path: evidence/
           if-no-files-found: error
           retention-days: 7

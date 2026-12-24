@@ -2,6 +2,10 @@
 
 * `check_gui_display.sh` — run `bash scripts/check_gui_display.sh` inside the Linux GUI display to check X11 and OpenGL. On the fork, dispatch `build.yml` on a `gui-sanitizers/p*` branch with `gui=build` for the five sanitizer binaries. The isolated `no-display` and `legacy-gl` controls should fail before compilation.
 
+* `run_gui_sanitizers.py` — `python3 scripts/run_gui_sanitizers.py NEW_DIRECTORY PROGRAM [ARG ...]` records one Linux Clang 18 process, stdout, stderr, per-PID sanitizer files, resource samples and a JSON verdict. Success requires exit 0, sanitizer initialization, the exit-time LSan trace and no diagnostic. Use a fresh directory per process.
+
+* `gui_sanitizer_probe.cpp` — isolated controls for the report runner. Dispatch `build.yml` with `gui=reports` on a fork `gui-sanitizers/p*` branch. Only `clean` should pass. Each failing job also runs a fresh clean process and keeps both results. Check the symbolized stacks and the actual process codes, including the forced-zero cases.
+
 * `run_clang_format.py` — runs `clang-format` on all C/C++ source and header files located in:
 
   * `core`
