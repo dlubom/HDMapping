@@ -103,7 +103,23 @@ else()
     endif()
 endif()
 
-if (MSVC)
+if(HD_CPU_OPTIMIZATION STREQUAL "AVX2_EIGEN_SSE2")
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        message(FATAL_ERROR "AVX2_EIGEN_SSE2 requires MSVC targeting x64")
+    endif()
+
+    # With /arch:AVX2 Eigen changes reduction order and enables FMA even under /fp:precise.
+    # Bypass its SIMD auto-detection and select GENERIC's SSE2 packets and alignment
+    # consistently across all targets that exchange Eigen objects.
+    add_compile_definitions(
+        EIGEN_DONT_VECTORIZE
+        EIGEN_VECTORIZE EIGEN_VECTORIZE_SSE EIGEN_VECTORIZE_SSE2
+        EIGEN_MAX_ALIGN_BYTES=16 EIGEN_MAX_STATIC_ALIGN_BYTES=16
+    )
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /arch:AVX2 /fp:precise")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /arch:AVX2 /fp:precise")
+    message(STATUS "MSVC with Eigen SSE2. Target CPU must support AVX2.")
+elseif(MSVC)
     if(HD_CPU_OPTIMIZATION STREQUAL "AMD_AVX512")
         check_cxx_compiler_flag("/arch:AVX512" HAS_AVX512)
         if(HAS_AVX512)
