@@ -2163,7 +2163,14 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
                             params.run_report->summary() + "Report: HDMapping_results_*.json";
                     }
                     else if (params.run_report)
+                    {
                         params.run_report->finishOperation(compute ? "processed" : "prepared");
+                        if (compute)
+                        {
+                            std::lock_guard lock(completionMutex);
+                            completionMessage = params.run_report->trajectoryWarning();
+                        }
+                    }
                 }
             } catch (const std::exception& error)
             {

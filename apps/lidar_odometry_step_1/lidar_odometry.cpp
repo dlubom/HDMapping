@@ -874,7 +874,11 @@ bool compute_step_1(
         points.erase(it, points.end());
 
         if (points.size() <= 1000)
+        {
+            if (params.run_report)
+                params.run_report->skipTrajectoryWindow(i, node_points_end[i] - timestamps[start_idx].first);
             worker_data.pop_back();
+        }
         else
         {
             if (nodes[i].segment >= 0)
