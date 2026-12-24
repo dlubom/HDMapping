@@ -6,6 +6,9 @@ project(multi_session_registration_step_3)
 set(SOURCES
     multi_session_registration.cpp
     multi_session_factor_graph.cpp
+    control_points_window.cpp
+    project_control_points.cpp
+    qgis_export.cpp
     gizmo_pivot.cpp
     project_file.cpp
     raylib_utils.cpp

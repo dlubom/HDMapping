@@ -37,12 +37,13 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <Core/cloud_accumulator.hpp>
+#include <Core/control_point_importer.h>
 #include <Core/e57_utils.h>
 #include <Core/export_laz.h>
 #include <Core/fmt_filesystem.hpp>
+#include <Core/georeferenced_export.h>
 #include <Core/gnss.h>
 #include <Core/icp.h>
-#include <Core/kml_placemarks.h>
 #include <Core/manual_pose_graph_loop_closure.h>
 #include <Core/ndt.h>
 #include <Core/observation_picking.h>
@@ -1146,7 +1147,6 @@ void commitGizmoDrag()
 }
 bool session_loaded = false;
 std::vector<std::string> geoids;
-std::string selected_geoid_model;
 
 // these functions performs experiment from paper
 //@article
@@ -2833,7 +2833,9 @@ void lio_segments_gui()
 // top-level keys:
 //
 //   "enu_origin"        - the WGS84 lat/lon (+ geoid separation) the GNSS
-//                         topocentric projection is referenced to. Previously
+//                         topocentric projection is referenced to, and the
+//                         file name of the geoid grid exports use ("geoid",
+//                         absent for the ellipsoid). Previously
 //                         this was always re-derived from the first GNSS pose on
 //                         every projection/load; saving it lets a reopened
 //                         session keep the exact same origin even before GNSS
@@ -2846,9 +2848,8 @@ void lio_segments_gui()
 // -----------------------------------------------------------------------------
 // GCPs and CPs from a Google Earth KMZ/KML file. Points are WGS84 and are projected with the session's ENU origin. The
 // first source to set that origin keeps it: if GNSS wasn't loaded, the first placemark becomes the origin and a later
-// "GNSS > Load GNSS" keeps it. KML heights are ignored (Google Earth clamps them to the ground), so the points are
-// imported unlinked with unknown height: the user links each GCP to a trajectory node, or each CP to a picked point,
-// and sets Z from it.
+// "GNSS > Load GNSS" keeps it. KML altitudes are WGS84 ellipsoid heights (RTK). The points are imported unlinked: the
+// user links each GCP to a trajectory node, or each CP to a picked point.
 static double gcp_import_sigma_xy = 2.0;
 static double cp_import_sigma_xy = 2.0;
 
@@ -2856,52 +2857,20 @@ static double cp_import_sigma_xy = 2.0;
 struct KmlPositions
 {
     std::vector<std::string> names;
-    std::vector<Eigen::Vector2d> positions_xy;
+    std::vector<Eigen::Vector3d> positions;
 };
 
 static std::optional<KmlPositions> loadKmlPositions(const std::string& file_name)
 {
-    const auto placemarks = kml::load_point_placemarks(std::filesystem::path(file_name));
-    if (!placemarks)
-    {
-        spdlog::error("Can't read KML/KMZ file '{}'", file_name);
+    auto projected =
+        loadProjectedControlPoints(std::filesystem::path(file_name), tls_registration.gnss, session.point_clouds_container.offset);
+    if (!projected)
         return std::nullopt;
-    }
-    if (placemarks->empty())
-    {
-        spdlog::warn("No point placemarks in '{}'", file_name);
-        return std::nullopt;
-    }
-
-    GNSS& gnss = tls_registration.gnss;
-    if (gnss.WGS84ReferenceLatitude == 0.0 && gnss.WGS84ReferenceLongitude == 0.0)
-    {
-        gnss.WGS84ReferenceLatitude = placemarks->front().latitude_deg;
-        gnss.WGS84ReferenceLongitude = placemarks->front().longitude_deg;
-        gnss.setWGS84ReferenceFromFirstPose = false;
-        spdlog::info(
-            "No WGS84 reference yet: set it from placemark '{}' (lat {:.8f}, lon {:.8f})",
-            placemarks->front().name,
-            gnss.WGS84ReferenceLatitude,
-            gnss.WGS84ReferenceLongitude);
-    }
 
     KmlPositions result;
-    std::vector<Eigen::Vector3d> lla;
-    for (const auto& p : *placemarks)
-    {
-        lla.emplace_back(p.latitude_deg, p.longitude_deg, gnss.topocentric_reference_height());
+    for (const auto& p : projected->points)
         result.names.push_back(p.name);
-    }
-    const auto enu = gnss.project_lla_using_proj(lla);
-    if (enu.size() != lla.size())
-    {
-        spdlog::error("Can't project KML points to the session frame (PROJ failed)");
-        return std::nullopt;
-    }
-
-    for (const auto& e : enu)
-        result.positions_xy.push_back(e.head<2>() - session.point_clouds_container.offset.head<2>());
+    result.positions = std::move(projected->positions);
     return result;
 }
 
@@ -2910,12 +2879,67 @@ static void importGroundControlPointsFromKml(const std::string& file_name)
     const auto kml_positions = loadKmlPositions(file_name);
     if (!kml_positions)
         return;
-    const int added = session.ground_control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, gcp_import_sigma_xy);
+    const int added = session.ground_control_points.add_unlinked(kml_positions->names, kml_positions->positions, gcp_import_sigma_xy);
     spdlog::info(
-        "Imported {} of {} point(s) from '{}' as unlinked GCPs. Link each to a trajectory node and set its Z",
+        "Imported {} of {} point(s) from '{}' as unlinked GCPs. Link each to a trajectory node",
         added,
         kml_positions->names.size(),
         file_name);
+}
+
+//! Writes the session's GCPs, CPs (control_points.geojson) and trajectory (trajectories.geojson) in WGS84 to `folder`,
+//! for QGIS. Positions are the session frame plus its offset, unprojected with the session's ENU origin.
+static void exportForQgis(const std::filesystem::path& folder)
+{
+    const Eigen::Vector3d offset = session.point_clouds_container.offset;
+    std::vector<Eigen::Vector3d> enu;
+    std::vector<GeoJsonFeature> points;
+    for (const auto& g : session.ground_control_points.gpcs)
+    {
+        enu.push_back(Eigen::Vector3d(g.x, g.y, g.z) + offset);
+        points.push_back(
+            { {},
+              { { "type", "GCP" },
+                { "name", g.name },
+                { "sigma_x", g.sigma_x },
+                { "sigma_y", g.sigma_y },
+                { "sigma_z", g.sigma_z },
+                { "lidar_height_above_ground", g.lidar_height_above_ground },
+                { "linked", is_linked(g, session.point_clouds_container) } } });
+    }
+    for (const auto& c : session.control_points.cps)
+    {
+        enu.push_back(Eigen::Vector3d(c.x_target_global, c.y_target_global, c.z_target_global) + offset);
+        points.push_back(
+            { {},
+              { { "type", "CP" },
+                { "name", c.name },
+                { "sigma_x", c.sigma_x },
+                { "sigma_y", c.sigma_y },
+                { "sigma_z", c.sigma_z },
+                { "is_z_0", c.is_z_0 },
+                { "linked", is_linked(c, session.point_clouds_container) } } });
+    }
+    const auto lla = tls_registration.gnss.unproject_using_proj(enu);
+    for (size_t i = 0; i < points.size() && i < lla.size(); i++)
+        points[i].lla = { lla[i] };
+
+    std::vector<Eigen::Vector3d> nodes;
+    for (const auto& pc : session.point_clouds_container.point_clouds)
+        for (const auto& node : pc.local_trajectory)
+            nodes.push_back(offset + pc.m_pose * node.m_pose.translation());
+    GeoJsonFeature trajectory;
+    trajectory.lla = tls_registration.gnss.unproject_using_proj(thinPolyline(nodes, 0.5));
+    trajectory.properties = {
+        { "name", session.session_file_name.empty() ? "trajectory" : std::filesystem::path(session.session_file_name).stem().string() }
+    };
+
+    const bool written = lla.size() == enu.size() && writeGeoJson(folder / "control_points.geojson", points) &&
+        writeGeoJson(folder / "trajectories.geojson", { trajectory });
+    if (written)
+        spdlog::info("Wrote {} GCP/CP(s) and the trajectory for QGIS to '{}'", points.size(), folder.string());
+    else
+        pfd::message("Export for QGIS", "Can't write to '" + folder.string() + "', see the log.", pfd::choice::ok, pfd::icon::error);
 }
 
 static void importControlPointsFromKml(const std::string& file_name)
@@ -2923,12 +2947,9 @@ static void importControlPointsFromKml(const std::string& file_name)
     const auto kml_positions = loadKmlPositions(file_name);
     if (!kml_positions)
         return;
-    const int added = session.control_points.add_unlinked(kml_positions->names, kml_positions->positions_xy, cp_import_sigma_xy);
+    const int added = session.control_points.add_unlinked(kml_positions->names, kml_positions->positions, cp_import_sigma_xy);
     spdlog::info(
-        "Imported {} of {} point(s) from '{}' as unlinked CPs. Link each to a picked point and set its Z",
-        added,
-        kml_positions->names.size(),
-        file_name);
+        "Imported {} of {} point(s) from '{}' as unlinked CPs. Link each to a picked point", added, kml_positions->names.size(), file_name);
 }
 
 static void writeGnssTumToSessionFile(const std::string& path, const GNSS& gnss, const TUM& tum)
@@ -2951,6 +2972,8 @@ static void writeGnssTumToSessionFile(const std::string& path, const GNSS& gnss,
         jorigin["longitude"] = gnss.WGS84ReferenceLongitude;
         jorigin["geoid_separation"] = gnss.geoidSeparation;
         jorigin["set_from_first_pose"] = gnss.setWGS84ReferenceFromFirstPose;
+        if (const std::string geoid = GNSS::geoid_file_name(gnss.geoid); !geoid.empty())
+            jorigin["geoid"] = geoid;
         data["enu_origin"] = jorigin;
 
         nlohmann::json jgnss = nlohmann::json::array();
@@ -3025,6 +3048,7 @@ static void readGnssTumFromSessionFile(const std::string& path, GNSS& gnss, TUM&
             // first GNSS pose; honour an explicit flag if the session carries
             // one, otherwise assume the stored origin should be used as-is.
             gnss.setWGS84ReferenceFromFirstPose = jorigin.value("set_from_first_pose", false);
+            gnss.geoid = GNSS::find_geoid(jorigin.value("geoid", std::string()));
             spdlog::info(
                 "Loaded ENU origin from session: lat={}, lon={}, geoid_separation={}",
                 gnss.WGS84ReferenceLatitude,
@@ -3571,8 +3595,7 @@ void loadDroppedFiles(const std::vector<std::string>& paths)
 
     const auto is_kml = [](const std::string& p)
     {
-        const std::string ext = lowerExtension(p);
-        return ext == ".kmz" || ext == ".kml";
+        return findControlPointImporter(p) != nullptr;
     };
     if (is_kml(paths[0]))
     {
@@ -5541,18 +5564,18 @@ void display()
 
                 ImGui::Separator();
                 ImGui::SetNextItemWidth(120.0f);
-                ImGui::InputDouble("Imported CP sigma XY [m]", &cp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                ImGui::InputDouble("Imported CP sigma [m]", &cp_import_sigma_xy, 0.0, 0.0, "%.2f");
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Horizontal sigma of imported CPs. Google Earth imagery is typically good to a few meters");
+                    ImGui::SetTooltip("Sigma of imported CPs on each axis, e.g. the accuracy of the RTK survey");
                 if (ImGui::Button("Import CPs from KMZ/KML"))
                 {
-                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", controlPointFileFilter());
                     if (!file_name.empty())
                         importControlPointsFromKml(file_name);
                 }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Point placemarks (e.g. from Google Earth) become unlinked CPs; KML heights are ignored.\n"
+                        "Point placemarks (e.g. surveyed with RTK) become unlinked CPs; altitudes are WGS84 ellipsoid heights.\n"
                         "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
             }
             ImGui::End();
@@ -5570,18 +5593,18 @@ void display()
             {
                 ImGui::Separator();
                 ImGui::SetNextItemWidth(120.0f);
-                ImGui::InputDouble("Imported GCP sigma XY [m]", &gcp_import_sigma_xy, 0.0, 0.0, "%.2f");
+                ImGui::InputDouble("Imported GCP sigma [m]", &gcp_import_sigma_xy, 0.0, 0.0, "%.2f");
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Horizontal sigma of imported GCPs. Google Earth imagery is typically good to a few meters");
+                    ImGui::SetTooltip("Sigma of imported GCPs on each axis, e.g. the accuracy of the RTK survey");
                 if (ImGui::Button("Import GCPs from KMZ/KML"))
                 {
-                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", mandeye::fd::Kml_filter);
+                    const auto file_name = mandeye::fd::OpenFileDialogOneFile("Load KMZ/KML file", controlPointFileFilter());
                     if (!file_name.empty())
                         importGroundControlPointsFromKml(file_name);
                 }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Point placemarks (e.g. from Google Earth) become unlinked GCPs; KML heights are ignored.\n"
+                        "Point placemarks (e.g. surveyed with RTK) become unlinked GCPs; altitudes are WGS84 ellipsoid heights.\n"
                         "Uses the session's WGS84 reference, or sets it from the first placemark if there is none.");
             }
             ImGui::End();
@@ -6492,9 +6515,9 @@ void display()
                     ImGui::Separator();
                     for (const auto& geoid : geoids)
                     {
-                        if (ImGui::MenuItem(std::string("Set geoid to " + geoid).c_str(), nullptr, selected_geoid_model == geoid))
+                        if (ImGui::MenuItem(std::string("Set geoid to " + geoid).c_str(), nullptr, tls_registration.gnss.geoid == geoid))
                         {
-                            selected_geoid_model = geoid;
+                            tls_registration.gnss.geoid = geoid;
                         }
                     }
                     ImGui::Separator();
@@ -6508,13 +6531,7 @@ void display()
 
                             const auto [pointcloud, intensity, timestamps] = prepareVisibleData();
                             const auto lla_points = tls_registration.gnss.unproject_using_proj(pointcloud);
-                            auto crt_points = tls_registration.gnss.CRTConvert(lla_points, crtName, selected_geoid_model);
-                            Eigen::Vector3d offset = crt_points.front();
-                            for (auto& p : crt_points)
-                            {
-                                p = p - offset;
-                            }
-                            exportLaz(output_file_name, crt_points, intensity, timestamps, offset.x(), offset.y(), offset.z());
+                            exportLazInCrs(output_file_name, lla_points, intensity, timestamps, crtName, tls_registration.gnss.geoid);
                         }
                     }
 
@@ -6535,15 +6552,23 @@ void display()
                                 timestamps.push_back(gnss.timestamp);
                             }
 
-                            auto crt_points = tls_registration.gnss.CRTConvert(lla_points, crtName, selected_geoid_model);
-                            Eigen::Vector3d offset = crt_points.front();
-                            for (auto& p : crt_points)
-                            {
-                                p = p - offset;
-                            }
-                            exportLaz(output_file_name, crt_points, intensity, timestamps, offset.x(), offset.y(), offset.z());
+                            exportLazInCrs(output_file_name, lla_points, intensity, timestamps, crtName, tls_registration.gnss.geoid);
                         }
                     }
+
+                    ImGui::Separator();
+                    const bool has_reference =
+                        tls_registration.gnss.WGS84ReferenceLatitude != 0.0 || tls_registration.gnss.WGS84ReferenceLongitude != 0.0;
+                    if (ImGui::MenuItem("Export for QGIS (GeoJSON)...", nullptr, false, has_reference))
+                    {
+                        const std::string folder = mandeye::fd::SelectFolder("Export for QGIS");
+                        if (!folder.empty())
+                            exportForQgis(folder);
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip(
+                            "Writes control_points.geojson (GCPs, CPs) and trajectories.geojson in WGS84 to a folder:\n"
+                            "drop them on QGIS. Heights are WGS84 ellipsoid heights. Needs a WGS84 reference (GNSS or KMZ/KML)");
 
                     ImGui::EndMenu();
                 }

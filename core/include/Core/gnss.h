@@ -47,9 +47,15 @@ public:
         ;
     };
 
-    //! \brief Get available geoid models from PROJ library
-    //! \return vector of geoid model names
+    //! \brief Get available geoid models: the WGS84 ellipsoid and the *.gtx / *.tif grids in the working directory, its
+    //! proj, share/proj and data/proj subfolders and the folder in HD_MAPPING_ASSETS
+    //! \return vector of geoid model names (full paths of the grids)
     static std::vector<std::string> get_available_geoids();
+    //! File name of `geoid` (one of get_available_geoids()) to store in a session or project, so it works on another
+    //! machine; empty for the ellipsoid.
+    static std::string geoid_file_name(const std::string& geoid);
+    //! The get_available_geoids() entry with file name `file_name`; empty, after a warning, if this machine lacks it.
+    static std::string find_geoid(const std::string& file_name);
 
     //! \brief Load GNSS data from file and converts to PUWG92
     //! \param input_file_names - vector of file names
@@ -80,8 +86,9 @@ public:
     //! Ellipsoid height of the topocentric origin that project_using_proj() uses.
     double topocentric_reference_height() const;
 
-    //! Unproject the loaded data from topocentric coordinates to WGS84 using the WGS84 reference point
-    std::vector<Eigen::Vector3d> unproject_using_proj(const std::vector<Eigen::Vector3d>& pointcloud);
+    //! Unproject points from the topocentric frame of project_lla_using_proj() to WGS84 (latitude [deg], longitude [deg],
+    //! ellipsoid height [m]), with the same reference point. Returns an empty vector if PROJ fails.
+    std::vector<Eigen::Vector3d> unproject_using_proj(const std::vector<Eigen::Vector3d>& pointcloud) const;
 
     double getGeoidSeparation(double lat_deg, double lon_deg, const std::string& geoidFile);
 
@@ -91,6 +98,10 @@ public:
     //! \geoid - name of geoid/ellipsoid, empty for WG84 e
     std::vector<Eigen::Vector3d> CRTConvert(
         const std::vector<Eigen::Vector3d>& llaPointcloud, const std::string targetCRT, const std::string geoid);
+
+    //! EPSG code of `targetCRT` (one of CRTs::SupportedCRTs) at WGS84 `lat_deg`, `lon_deg` (UTM_AUTO picks the zone
+    //! there); 0 if unsupported.
+    static int crtEpsgCode(const std::string& targetCRT, double lat_deg, double lon_deg);
 
     void render(const PointClouds& point_clouds_container);
     bool save_to_laz(const std::string& output_file_names, double offset_x, double offset_y, double offset_alt);
@@ -104,5 +115,7 @@ public:
     double WGS84ReferenceLatitude = 0;
     double WGS84ReferenceLongitude = 0;
     double geoidSeparation = 0; //! Distance from WGS84 elipsoid to geoid at reference
+    //! Geoid grid (get_available_geoids()) that heights are exported above in a CRS; empty for the ellipsoid.
+    std::string geoid;
     bool setWGS84ReferenceFromFirstPose = true;
 };

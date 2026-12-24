@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <laszip/laszip_api.h>
 #include <proj.h>
+#include <spdlog/spdlog.h>
 const std::string Elipsooid = "WGS84Ellipsoid";
 
 // path to find
@@ -32,7 +33,7 @@ std::vector<std::string> GNSS::get_available_geoids()
     unique.insert(Elipsooid);
 
     // Respect HD_MAPPING_PROJ environment variable if set. It can point to a directory
-    // containing geoid grid files (*.gtx). If present, search it first.
+    // containing geoid grid files (*.gtx, *.tif). If present, search it first.
     std::vector<std::string> paths = PathCandidate;
     const char* env_proj = std::getenv("HD_MAPPING_ASSETS");
     if (env_proj && std::string(env_proj).size() > 0)
@@ -62,12 +63,13 @@ std::vector<std::string> GNSS::get_available_geoids()
                     break;
                 }
                 const auto& entry = *dir_it;
-                if (entry.is_regular_file(ec) && !ec && entry.path().extension() == ".gtx")
-                    if (entry.is_regular_file() && entry.path().extension() == ".gtx")
-                    {
-                        std::cout << "found geoid model: " << entry.path().string() << std::endl;
-                        unique.insert(entry.path().string());
-                    }
+                // .gtx, or GeoTIFF as PROJ's CDN (cdn.proj.org) distributes grids.
+                const auto ext = entry.path().extension();
+                if (entry.is_regular_file(ec) && !ec && (ext == ".gtx" || ext == ".tif"))
+                {
+                    std::cout << "found geoid model: " << entry.path().string() << std::endl;
+                    unique.insert(entry.path().string());
+                }
             }
         }
     }
@@ -429,11 +431,12 @@ double dm_to_dd(const std::string& dm, char direction, bool is_latitude)
     return dd;
 }
 
-std::vector<Eigen::Vector3d> GNSS::unproject_using_proj(const std::vector<Eigen::Vector3d>& pointcloud)
+std::vector<Eigen::Vector3d> GNSS::unproject_using_proj(const std::vector<Eigen::Vector3d>& pointcloud) const
 {
     PJ_CONTEXT* ctx = proj_context_create();
 
-    const double alt = get_ellipsoid_height(gnss_poses.front());
+    // The inverse of project_lla_using_proj(): same origin height.
+    const double alt = topocentric_reference_height();
 
     std::string pipeline = "+proj=pipeline "
                            "+step +inv +proj=topocentric "
@@ -461,10 +464,8 @@ std::vector<Eigen::Vector3d> GNSS::unproject_using_proj(const std::vector<Eigen:
 
     for (const auto& p : pointcloud)
     {
-        PJ_COORD c;
-        c.xyz.x = p.x(); // East
-        c.xyz.y = p.y(); // North
-        c.xyz.z = p.z(); // Up
+        // proj_coord() also sets the time; left uninitialized, it can make proj_trans() fail.
+        PJ_COORD c = proj_coord(p.x(), p.y(), p.z(), 0); // East, North, Up
 
         PJ_COORD r = proj_trans(P, PJ_FWD, c);
 
@@ -575,26 +576,7 @@ std::vector<Eigen::Vector3d> GNSS::CRTConvert(
         return result;
     }
 
-    std::string target = "";
-
-    if (targetCRT == CRTs::PUWG92_ID)
-    {
-        target = "EPSG:2180";
-    }
-    else if (targetCRT == CRTs::WEBMERC_ID)
-    {
-        target = "EPSG:3857";
-    }
-    else if (targetCRT == CRTs::UTM_AUTO_ID)
-    {
-        double lat = llaPointcloud[0].x();
-        double lon = llaPointcloud[0].y();
-
-        int zone = int(std::floor((lon + 180.0) / 6.0)) + 1;
-        bool north = (lat >= 0.0);
-
-        target = "+proj=utm +zone=" + std::to_string(zone) + (north ? " +north " : " +south ") + "+datum=WGS84 +units=m +no_defs";
-    }
+    const std::string target = "EPSG:" + std::to_string(crtEpsgCode(targetCRT, llaPointcloud[0].x(), llaPointcloud[0].y()));
 
     std::cout << "target CRT " << target << std::endl;
 
@@ -638,11 +620,16 @@ std::vector<Eigen::Vector3d> GNSS::CRTConvert(
         return result;
     }
 
-    P_crs = proj_normalize_for_visualization(ctx, P_crs);
+    // Normalizing returns a new object: free the original.
+    PJ* P_normalized = proj_normalize_for_visualization(ctx, P_crs);
+    proj_destroy(P_crs);
+    P_crs = P_normalized;
     if (!P_crs)
     {
         std::cerr << "Failed to normalize CRS transformation for visualization\n";
-        proj_destroy(P_crs);
+        if (P_geoid)
+            proj_destroy(P_geoid);
+        proj_context_destroy(ctx);
         return {};
     }
 
@@ -686,6 +673,40 @@ std::vector<Eigen::Vector3d> GNSS::CRTConvert(
     proj_context_destroy(ctx);
 
     return result;
+}
+
+std::string GNSS::geoid_file_name(const std::string& geoid)
+{
+    if (geoid.empty() || geoid == Elipsooid)
+        return "";
+    return std::filesystem::path(geoid).filename().string();
+}
+
+std::string GNSS::find_geoid(const std::string& file_name)
+{
+    if (file_name.empty())
+        return "";
+    for (const auto& geoid : get_available_geoids())
+        if (geoid_file_name(geoid) == file_name)
+            return geoid;
+    spdlog::warn(
+        "Geoid grid '{}' not found (searched the working directory and HD_MAPPING_ASSETS): heights stay above the ellipsoid", file_name);
+    return "";
+}
+
+int GNSS::crtEpsgCode(const std::string& targetCRT, double lat_deg, double lon_deg)
+{
+    if (targetCRT == CRTs::PUWG92_ID)
+        return 2180;
+    if (targetCRT == CRTs::WEBMERC_ID)
+        return 3857;
+    if (targetCRT == CRTs::UTM_AUTO_ID)
+    {
+        // WGS 84 / UTM zone N: 326NN in the north, 327NN in the south.
+        const int zone = int(std::floor((lon_deg + 180.0) / 6.0)) + 1;
+        return (lat_deg >= 0.0 ? 32600 : 32700) + zone;
+    }
+    return 0;
 }
 
 double GNSS::getGeoidSeparation(double lat_deg, double lon_deg, const std::string& geoidFile)
