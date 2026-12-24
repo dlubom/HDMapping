@@ -109,7 +109,9 @@ for %%I in ("%DEPLOY_DIR%") do set "DEPLOY_NAME=%%~nI"
 set "ZIP_PATH=%DEPLOY_PARENT%\%DEPLOY_NAME%_%GIT_TAG%_%GIT_COMMIT%.zip"
 
 echo Creating zip archive...
-powershell -NoProfile -Command "Compress-Archive -Path '%DEPLOY_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
+set "BENCH_COMPRESSION="
+if "%HD_BENCH_ZIP%"=="Fastest" set "BENCH_COMPRESSION=-CompressionLevel Fastest"
+powershell -NoProfile -Command "Compress-Archive %BENCH_COMPRESSION% -Path '%DEPLOY_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
 echo Zip created: %ZIP_PATH%
 
 echo.

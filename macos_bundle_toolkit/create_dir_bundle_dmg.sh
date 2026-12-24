@@ -68,6 +68,9 @@ cp -R "$DIR_BUNDLE" "$TEMP_DMG_DIR/${BUNDLE_NAME}"
 # Note: For a directory (not .app), we don't use --volicon or --hide-extension
 # Try with icon positioning first, if that fails, create without icon positioning
 create_image() {
+    if [ "${HD_BENCH_DMG:-}" = "ULFO" ]; then
+        set -- --format ULFO "$@"
+    fi
     create-dmg --volname "$BUNDLE_NAME" --window-pos 200 120 --window-size 800 400 \
         --icon-size 100 --app-drop-link 600 185 "$@" "$STAGED_DMG" "$TEMP_DMG_DIR"
 }

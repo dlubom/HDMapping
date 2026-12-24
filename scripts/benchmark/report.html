@@ -1,0 +1,45 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HDMapping · Benchmark</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:3vw;max-width:1280px;background:#f4f6f7;color:#102f3a;font:16px/1.5 system-ui}header{font-weight:750;letter-spacing:.12em;color:#006e69}
+h1,h2{letter-spacing:-.04em;line-height:1.15}main{overflow:auto;background:white;border:1px solid #dfe7ea;border-radius:10px;padding:1em;margin:1em 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:.52em;border-bottom:1px solid #e3eaeb;text-align:left;white-space:nowrap}th{font-size:.84em}select{font:inherit;max-width:100%;border:1px solid #aebfc2;padding:.4em;border-radius:6px;background:white;color:inherit;margin:4px}svg{width:100%;min-width:500px;background:#fafbfc}pre{white-space:pre-wrap;overflow-wrap:anywhere}p{max-width:80ch}.clean{color:teal}.warn{color:#ae3f16}label{display:inline-block;max-width:100%}summary{cursor:pointer}
+</style><header>HDMAPPING / PERFORMANCE LAB</header><h1>Build, registration and trajectory</h1>
+<p id="status"></p><main><h2>Paired comparisons</h2><label>Platform <select id="os"></select></label>
+<label>Metric <select id="metric"></select></label><p>Positive values mean less time or fewer bytes. Confidence intervals resample complete jobs. A single job is exploratory.</p><table id="rank"></table></main>
+<main><h2>Where trajectories diverge</h2><label>A <select id="a"></select></label><label>B <select id="b"></select></label>
+<br><label>Horizontal <select id="x"><option>Time (s)</option><option>Distance (m)</option></select></label>
+<label>Vertical <select id="y"><option>Position (mm)</option><option>Orientation (degrees)</option></select></label>
+<p>Relative to each platform’s golden trajectory. Each bucket retains both peaks. Open the run details for the full metrics.</p>
+<svg viewBox="0 0 920 280" id="plot"></svg><table id="errors"></table></main>
+<main><h2>Measured times</h2><p>Seconds per process. Pipeline includes both raw trials, ICP on both sessions and one graph. The last column compares all registration stages in the same frame.</p><table id="clocks"></table></main>
+<main><h2>All jobs</h2><div id="runs"></div></main>
+<script>
+const data=/*DATA*/, el=id=>document.getElementById(id),pct=x=>(100*x).toFixed(2)+'%',num=x=>x.toFixed(5);
+function options(id,values){const e=el(id);e.replaceChildren(...values.map(v=>new Option(v,v)))}
+function table(id,head,rows){const t=el(id);t.replaceChildren();for(const [i,row] of [head,...rows].entries()){
+const tr=t.insertRow();for(const v of row){const cell=document.createElement(i?'td':'th');cell.textContent=v;tr.append(cell)}}}
+el('status').textContent=data.rows.length+' recorded jobs · '+data.waiting.length+' pending · '+(data.wins.map(w=>w.platform+' '+w.variant+' '+pct(w.median)).join(' / ')||'No confirmed production change');
+options('os',['All',...new Set(data.rows.map(r=>r.platform))]);options('metric',[...new Set(['pipeline_s','build_s','package_s',...data.stats.map(r=>r.metric)])]);
+let runs=[];
+function update(){
+const match=r=>el('os').value==='All'||r.platform===el('os').value;
+const stats=data.stats.filter(r=>match(r)&&r.metric===el('metric').value);
+table('rank',['Platform','CPU','Variant','Jobs','Gain','95% interval','Quality'],stats.map(r=>[r.platform,r.cpu,r.variant,r.n,pct(r.median),r.ci95.map(pct).join(' … '),r.recommend?'Confirmed':r.clean?'Clean · exploratory':'Review']));
+const seconds=x=>x==null?'—':x.toFixed(2);
+table('clocks',['Job','Run','Profile','Build','Package','Step 1 · T1','Step 1 · T2','ICP · T1','ICP · T2','Graph','Pipeline','Max paired difference'],
+data.rows.filter(match).flatMap(r=>(r.runs||[]).map(s=>[r.platform+' '+r.group,s.id,s.profile,...['build_s','package_s','trial-1','trial-2','icp-trial-1','icp-trial-2','graph','pipeline_s'].map(k=>seconds(s.seconds?.[k])),r.pose_delta])));
+runs=data.rows.filter(match).flatMap(r=>(r.runs||[]).filter(s=>s.golden).map(s=>({...s,label:r.id+' · '+s.id+' · '+s.profile})));
+for(const id of ['a','b'])options(id,runs.map(s=>s.label));el('b').selectedIndex=Math.min(1,runs.length-1);draw()}
+function draw(){
+const svg=el('plot'),i=el('x').selectedIndex,j=el('y').selectedIndex+2;
+const selected=['a','b'].map(id=>runs[el(id).selectedIndex]).filter(Boolean);
+const all=selected.flatMap(s=>s.curve), xmax=Math.max(1,...all.map(p=>p[i])),ymax=Math.max(.00001,...all.map(p=>p[j]));
+svg.replaceChildren();
+function add(tag,attrs,label){const node=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);if(label)node.textContent=label;svg.append(node)}
+for(let k=0;k<=4;k++){const y=245-k*54;add('line',{x1:98,x2:893,y1:y,y2:y,stroke:'#d7dfe0'});add('text',{x:5,y:y+4,'font-size':14},num(ymax*k/4));add('text',{x:88+195*k,y:268,'font-size':14},(xmax*k/4).toFixed(1))}
+selected.forEach((s,n)=>add('polyline',{fill:'none',stroke:n?'#cb5027':'#00796c','stroke-width':2,points:s.curve.map(p=>(98+p[i]/xmax*795)+','+(245-p[j]/ymax*216)).join(' ')}));
+table('errors',['Run','Quality','RMSE mm','Max mm','First change s','Poses > 1 mm','Max deg'],selected.map((s,i)=>[i?'B · orange':'A · teal',s.golden.status,num(s.golden.rmse_mm),num(s.golden.max_mm),s.golden.first?.s.toFixed(3)??'—',s.golden.over_mm,num(s.golden.max_deg)]))}
+for(const r of data.rows){const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');s.textContent=r.id+' · '+r.variant+' · '+r.verdict+' · '+r.pose_delta;s.className=r.quality==='identical'?'clean':'warn';p.textContent=JSON.stringify(r,(k,v)=>k==='curve'?undefined:v,2);d.append(s,p);el('runs').append(d)}
+for(const name of data.waiting){const p=document.createElement('p');p.textContent='Pending · '+name;el('runs').append(p)}
+for(const id of ['a','b','x','y'])el(id).onchange=draw;el('os').onchange=el('metric').onchange=update;update()
+</script></html>
