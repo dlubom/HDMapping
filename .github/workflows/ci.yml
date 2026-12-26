@@ -1,27 +1,12 @@
-name: CI
+name: clang-tidy branch clone probe
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Group initial runs by PR. A rerun must never cancel CI for a newer commit.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  clang-format:
-    name: clang-format
-    uses: ./.github/workflows/clang-format.yml
-
   clang-tidy:
     runs-on: ubuntu-24.04
     steps:
@@ -47,25 +32,8 @@ jobs:
           clang-tidy --verify-config --config-file=.clang-tidy
           sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
           # clang-tidy processes all compilation commands for each source.
-          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u |
-            xargs -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources"
-
-  build:
-    name: Build
-    needs: [clang-format, clang-tidy]
-    uses: ./.github/workflows/build.yml
-
-  # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
-  package:
-    name: Package
-    needs: build
-    permissions:
-      contents: write
-    uses: ./.github/workflows/package.yml
-
-  debian-package:
-    name: Debian package
-    needs: [clang-format, clang-tidy]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/debian-package.yml
+          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u > build/sources.txt
+          wc -l build/sources.txt
+          clang-tidy --version
+          clang-tidy --list-checks --config-file=.clang-tidy
+          xargs -a build/sources.txt -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources"
