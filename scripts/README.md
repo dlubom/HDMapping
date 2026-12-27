@@ -44,6 +44,8 @@ cmake --build build --parallel
   python3 scripts/resample_imu.py /path/to/continousScanning_0013 --rate 200
   ```
 
+* `check_lio_output.py <lio_result_N> [trajectories.csv]` — validates a fresh calibration-room session and compares the optional Step 2 default CSV export with the Step 1 timestamps and global poses (Python 3.10+).
+
 * `lio_to_tum.py` — converts a `lidar_odometry_step_1` result folder (`lio_result_N`) to a TUM trajectory (`timestamp tx ty tz qx qy qz qw`). Uses `session_ini_poses.mri`, the poses step 1 wrote, because steps 2 and 3 overwrite `session_poses.mrp`. Timestamps with a fractional nanosecond part (step 1 writes them as a double, e.g. `128007970059.99998474` when time counts from device power-on) are rounded to the nearest nanosecond. Standard library only:
 
   ```

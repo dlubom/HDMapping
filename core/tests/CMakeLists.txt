@@ -14,6 +14,7 @@ add_executable(hdmapping_core_tests
     test_georeferenced_export.cpp
     test_gnss_topocentric.cpp
     test_kml_placemarks.cpp
+    test_laz_export.cpp
     test_point_cloud_decimate.cpp
     test_point_cloud_las_colors.cpp
     test_resso_scan_names.cpp
@@ -31,6 +32,7 @@ target_include_directories(hdmapping_core_tests PRIVATE
 
 target_link_libraries(hdmapping_core_tests PRIVATE
     core_no_gui
+    calib_core
     ${PLATFORM_LASZIP_LIB}
     ${PLATFORM_MISCELLANEOUS_LIBS}
 )

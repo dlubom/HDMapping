@@ -21,6 +21,8 @@ add_executable(lidar_odometry_step_1_tests
     test_plan_nodes.cpp
     test_imu_load.cpp
     test_normal_histogram.cpp
+    test_toml_io.cpp
+    ../toml_io.cpp
     ${RECORDING_SOURCE_CORE_FILES}
     ../lidar_odometry_utils.cpp
     ../output_folders.cpp
@@ -35,6 +37,7 @@ target_include_directories(lidar_odometry_step_1_tests PRIVATE
     ${THIRDPARTY_DIRECTORY}
     ${EIGEN3_INCLUDE_DIR}
     ${THIRDPARTY_DIRECTORY}/json/include
+    ${THIRDPARTY_DIRECTORY}/tomlplusplus/include
     ${LASZIP_INCLUDE_DIR}/LASzip/include
     ${THIRDPARTY_DIRECTORY}/observation_equations/codes
     ${THIRDPARTY_DIRECTORY}/vqf/vqf/cpp
