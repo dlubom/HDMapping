@@ -31,6 +31,7 @@ target_include_directories(hdmapping_core_tests PRIVATE
 
 target_link_libraries(hdmapping_core_tests PRIVATE
     core_no_gui
+    calib_core
     ${PLATFORM_LASZIP_LIB}
     ${PLATFORM_MISCELLANEOUS_LIBS}
 )

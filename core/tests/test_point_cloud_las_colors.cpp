@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <CalibCore/PointCloud.h>
 #include <Core/e57_utils.h>
 #include <Core/point_cloud.h>
 
@@ -17,7 +18,11 @@ namespace
     //! Writes a LAS 1.2 file, one point per entry of rgb16 (16-bit LAS RGB). Point format 3 when with_rgb,
     //! else format 1 (rgb16 is then not stored).
     bool write_las(
-        const std::filesystem::path& path, const std::vector<std::array<uint16_t, 3>>& rgb16, bool with_rgb, bool compress = false)
+        const std::filesystem::path& path,
+        const std::vector<std::array<uint16_t, 3>>& rgb16,
+        bool with_rgb,
+        bool compress = false,
+        double gps_time = 0)
     {
         laszip_POINTER writer = nullptr;
         if (laszip_create(&writer))
@@ -40,6 +45,7 @@ namespace
 
         for (size_t i = 0; ok && i < rgb16.size(); ++i)
         {
+            point->gps_time = gps_time;
             laszip_F64 xyz[3] = { static_cast<double>(i), 0.0, 0.0 };
             for (int c = 0; c < 3; ++c)
                 point->rgb[c] = rgb16[i][c];
@@ -149,4 +155,19 @@ TEST_CASE("PointCloud::load_pc rejects a truncated LAS point")
     CHECK_FALSE(pc.load_pc(path.string(), false));
     CHECK(std::filesystem::remove(path));
     CHECK(std::filesystem::remove(folder));
+}
+
+TEST_CASE("Camera calibration reads epoch seconds and nanoseconds as the same point time")
+{
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = std::filesystem::temp_directory_path() / ("hdmapping_time_" + std::to_string(stamp) + ".laz");
+    calib::PointCloud cloud;
+    for (double timestamp : { 1700000000.5, 1700000000500000000.0 })
+    {
+        REQUIRE(write_las(path, { { 0, 0, 0 } }, false, true, timestamp));
+        REQUIRE(cloud.load(path.string()));
+        REQUIRE(cloud.points.size() == 1);
+        CHECK(cloud.points.front().ts_ns == 1700000000500000000LL);
+        CHECK(std::filesystem::remove(path));
+    }
 }

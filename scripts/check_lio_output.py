@@ -23,10 +23,21 @@ def poses(folder):
     current = settings["poses_file_name"]
     if initial != "session_ini_poses.mri" or current != "session_poses.mrp":
         raise ValueError("Step 1 session does not reference its local pose files")
+    # Both files come from the same writer until Step 2 edits the current poses.
+    tokens = (folder / initial).read_text().split()
+    if tokens != (folder / current).read_text().split():
+        raise ValueError("Step 1 initial and current poses disagree")
+    # Each record contains the scan name followed by a 4 x 4 matrix.
+    if len(tokens) != 1 + 17 * len(scans) or int(tokens[0]) != len(scans) or tokens[1::17] != scans:
+        raise ValueError("Session and pose file refer to different scans")
     chunks = read_poses(folder / initial)
-    if scans != [f"scan_lio_{i}.laz" for i in chunks] or chunks != read_poses(folder / current):
-        raise ValueError("Step 1 scan list, initial and current poses disagree")
+    if scans != [f"scan_lio_{i}.laz" for i in chunks]:
+        raise ValueError("Unexpected or duplicate scan names")
+    if set(folder.glob("trajectory_lio_*.csv")) != {folder / f"trajectory_lio_{i}.csv" for i in chunks}:
+        raise ValueError("Missing or orphaned trajectory files")
 
+    matrix = [f"pose{r}{c}" for r in range(3) for c in range(4)]
+    required = ["timestamp_nanoseconds", *matrix, "timestampUnix_nanoseconds", "om_rad", "fi_rad", "ka_rad"]
     previous = -math.inf
     for name, (index, chunk) in zip(scans, chunks.items(), strict=True):
         if not (folder / name).stat().st_size:
@@ -34,8 +45,8 @@ def poses(folder):
         path = folder / f"trajectory_lio_{index}.csv"
         with path.open() as stream:
             columns = next(stream).split()
-            if len(columns) < 14 or columns[0] != "timestamp_nanoseconds" or columns[13] != "timestampUnix_nanoseconds":
-                raise ValueError(f"{path}: missing timestamp columns")
+            if columns[:len(required)] != required:
+                raise ValueError(f"{path}: unexpected trajectory columns")
             count = 0
             for line, text in enumerate(stream, 2):
                 row = list(map(float, text.split()))
