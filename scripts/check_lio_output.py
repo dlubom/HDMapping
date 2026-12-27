@@ -5,6 +5,7 @@ import argparse
 import csv
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 
 from lio_to_tum import multiply, quaternion, read_poses
@@ -38,8 +39,10 @@ def poses(folder):
 
     matrix = [f"pose{r}{c}" for r in range(3) for c in range(4)]
     required = ["timestamp_nanoseconds", *matrix, "timestampUnix_nanoseconds", "om_rad", "fi_rad", "ka_rad"]
-    previous = -math.inf
+    previous = Decimal("-Infinity")
     for name, (index, chunk) in zip(scans, chunks.items(), strict=True):
+        if chunk[3] != [0, 0, 0, 1] or not all(math.isfinite(x) for row in chunk for x in row):
+            raise ValueError(f"{name}: invalid pose matrix")
         if not (folder / name).stat().st_size:
             raise ValueError(f"Missing or empty session scan: {name}")
         path = folder / f"trajectory_lio_{index}.csv"
@@ -49,10 +52,15 @@ def poses(folder):
                 raise ValueError(f"{path}: unexpected trajectory columns")
             count = 0
             for line, text in enumerate(stream, 2):
-                row = list(map(float, text.split()))
-                if len(row) != len(columns) or not all(map(math.isfinite, row)) or row[0] <= previous:
-                    raise ValueError(f"{path}:{line}: invalid pose or out-of-order time")
-                previous = row[0]
+                fields = text.split()
+                row = list(map(float, fields))
+                if len(row) != len(columns) or not all(map(math.isfinite, row)):
+                    raise ValueError(f"{path}:{line}: invalid pose")
+                # Converting epoch nanoseconds to float can hide a change of several nanoseconds.
+                times = [Decimal(fields[0]), Decimal(fields[13])]
+                if times[0] <= previous:
+                    raise ValueError(f"{path}:{line}: out-of-order time")
+                previous = times[0]
                 local = [row[1:5], row[5:9], row[9:13], [0, 0, 0, 1]]
                 pose = multiply(chunk, local)
                 xyz = [r[3] for r in pose[:3]]
@@ -60,7 +68,7 @@ def poses(folder):
                 # The chunk pose is written with six significant digits.
                 if not all(map(math.isfinite, xyz)) or not math.isclose(math.hypot(*q), 1, abs_tol=1e-5):
                     raise ValueError(f"{path}:{line}: invalid global pose")
-                yield [row[0], row[13]], xyz, q
+                yield times, xyz, q
                 count += 1
             if not count:
                 raise ValueError(f"{path}: no poses")
@@ -73,7 +81,7 @@ def check_export(expected, path):
             values = list(map(float, row))
             if len(values) != 9 or not all(map(math.isfinite, values)):
                 raise ValueError(f"{path}:{line}: expected nine finite values")
-            if values[:2] != times or math.dist(xyz, values[2:5]) > 1e-6:
+            if list(map(Decimal, row[:2])) != times or math.dist(xyz, values[2:5]) > 1e-6:
                 raise ValueError(f"{path}:{line}: timestamps or position differ from Step 1")
             # Eigen may choose the opposite sign for the same rotation.
             rotation = values[5:]
