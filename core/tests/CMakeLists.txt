@@ -19,6 +19,7 @@ add_executable(hdmapping_core_tests
     test_processed_scan.cpp
     test_resso_scan_names.cpp
     test_save_poses.cpp
+    test_session_control_points.cpp
 )
 
 target_include_directories(hdmapping_core_tests PRIVATE
