@@ -1,7 +1,10 @@
+#include "cell_exit_tracker.h"
 #include "hdmapping_profiler.hpp"
 #include "lidar_odometry_utils.h"
 #include "points_global_spill.h"
 #include "run_report.h"
+#include <atomic>
+#include <cstring>
 #include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 #include <tbb/combinable.h>
@@ -695,116 +698,40 @@ void optimize_rigid_sf(
     intermediate_trajectory_motion_model = _intermediate_trajectory;
 }
 
-// Struct to hold pre-computed TaitBryanPose with trigonometric values
-struct TaitBryanPoseWithTrig
+static bool is_usable_target(const NDT::Bucket* bucket)
 {
-    TaitBryanPose pose;
-    double sin_om, cos_om;
-    double sin_fi, cos_fi;
-    double sin_ka, cos_ka;
+    if (!bucket || bucket->number_of_points == -1 || bucket->number_of_hits >= 20)
+        return false;
 
-    TaitBryanPoseWithTrig(const TaitBryanPose& p)
-        : pose(p)
-        , sin_om(sin(p.om))
-        , cos_om(cos(p.om))
-        , sin_fi(sin(p.fi))
-        , cos_fi(cos(p.fi))
-        , sin_ka(sin(p.ka))
-        , cos_ka(cos(p.ka))
-    {
-    }
-};
+    constexpr double threshold = 100000.0;
+    const Eigen::Matrix3d& infm = bucket->cov_inverse; // precomputed in update_rgd
+    return !((infm.array() > threshold).any() || (infm.array() < -threshold).any());
+}
 
-// Helper to process indoor bucket contribution
-static void add_indoor_hessian_contribution(
-    const NDT::Bucket& indoor_bucket,
-    const Eigen::Vector3d& point_source,
-    const TaitBryanPoseWithTrig& pose_trig,
-    const Eigen::Vector3d& viewport,
+//! Adds the contribution of one point and one of its buckets (indoor or outdoor) to the sums of the point's pose.
+//! It is divided by nv_count, the number of points with a similar bucket normal, unless that is 0.
+static void add_bucket_contribution(
+    const NDT::Bucket& bucket,
+    const PoseTerms& pose_terms,
+    const PointTerms& point_terms,
+    const double norm,
     const bool ablation_study_use_view_point_and_normal_vectors,
     const bool ablation_study_use_planarity,
-    const bool ablation_study_use_norm,
-    const std::vector<double>& table_buckets_nv,
-    Eigen::Matrix<double, 6, 6, Eigen::RowMajor>& out_AtPA,
-    Eigen::Matrix<double, 6, 1>& out_AtPB,
-    bool ablation_study_use_anisotropic_weighting)
+    const double nv_count,
+    PointToPointSums& sums)
 {
-    // Use precomputed cov_inverse from update_rgd
-    const Eigen::Matrix3d& infm = indoor_bucket.cov_inverse;
-    constexpr double threshold = 100000.0;
-
-    if ((infm.array() > threshold).any() || (infm.array() < -threshold).any())
-        return;
-
     // Buckets with < 3 points have normal_vector == Zero (default-initialized),
     // so dot product is 0 and this check passes - they still contribute to the Hessian.
-    if (ablation_study_use_view_point_and_normal_vectors)
-    {
-        if (indoor_bucket.normal_vector.dot(viewport - indoor_bucket.mean) < 0)
-            return;
-    }
+    if (ablation_study_use_view_point_and_normal_vectors && bucket.normal_vector.dot(pose_terms.translation - bucket.mean) < 0)
+        return;
 
-    const TaitBryanPose& pose_s = pose_trig.pose;
+    PointToPointSums contribution = PointToPointSums::of_point(pose_terms, point_terms, bucket.mean, bucket.cov_inverse);
 
-    Eigen::Matrix<double, 6, 6, Eigen::RowMajor> AtPA;
-    point_to_point_source_to_target_tait_bryan_wc_AtPA_simplified_precomputed_trig(
-        AtPA,
-        pose_s.px,
-        pose_s.py,
-        pose_s.pz,
-        pose_trig.sin_om,
-        pose_trig.cos_om,
-        pose_trig.sin_fi,
-        pose_trig.cos_fi,
-        pose_trig.sin_ka,
-        pose_trig.cos_ka,
-        point_source.x(),
-        point_source.y(),
-        point_source.z(),
-        infm(0, 0),
-        infm(0, 1),
-        infm(0, 2),
-        infm(1, 0),
-        infm(1, 1),
-        infm(1, 2),
-        infm(2, 0),
-        infm(2, 1),
-        infm(2, 2));
-
-    Eigen::Matrix<double, 6, 1> AtPB;
-    point_to_point_source_to_target_tait_bryan_wc_AtPB_simplified_precomputed_trig(
-        AtPB,
-        pose_s.px,
-        pose_s.py,
-        pose_s.pz,
-        pose_trig.sin_om,
-        pose_trig.cos_om,
-        pose_trig.sin_fi,
-        pose_trig.cos_fi,
-        pose_trig.sin_ka,
-        pose_trig.cos_ka,
-        point_source.x(),
-        point_source.y(),
-        point_source.z(),
-        infm(0, 0),
-        infm(0, 1),
-        infm(0, 2),
-        infm(1, 0),
-        infm(1, 1),
-        infm(1, 2),
-        infm(2, 0),
-        infm(2, 1),
-        infm(2, 2),
-        indoor_bucket.mean.x(),
-        indoor_bucket.mean.y(),
-        indoor_bucket.mean.z());
-
-    // Indoor uses both planarity AND norm weighting
     double planarity = 1.0;
     if (ablation_study_use_planarity)
     {
         // TODO: this can be precalculated during RGD update (and it's better to use closed-form solver)
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(indoor_bucket.cov, Eigen::ComputeEigenvectors);
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(bucket.cov, Eigen::ComputeEigenvectors);
         const auto eigen_values = eigen_solver.eigenvalues();
         const double ev1 = eigen_values.x();
         const double ev2 = eigen_values.y();
@@ -812,250 +739,14 @@ static void add_indoor_hessian_contribution(
         const double sum_ev = ev1 + ev2 + ev3;
         planarity = 1.0 - ((3.0 * ev1 / sum_ev) * (3.0 * ev2 / sum_ev) * (3.0 * ev3 / sum_ev));
     }
-    const double norm = ablation_study_use_norm ? point_source.norm() : 1.0;
     const double w = std::min(planarity * norm, 10.0);
+    if (w != 1.0)
+        contribution.multiply(w);
 
-    if (ablation_study_use_planarity || ablation_study_use_norm)
-    {
-        AtPA *= w;
-        AtPB *= w;
-    }
-
-    /////
-    if (ablation_study_use_anisotropic_weighting)
-    {
-        double x = indoor_bucket.normal_vector.x();
-        double y = indoor_bucket.normal_vector.y();
-        double z = indoor_bucket.normal_vector.z();
-
-        if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
-        {
-            int index_bucket_indoor = normal_vector_bucket_index(x, y, z);
-
-            double w1 = table_buckets_nv[index_bucket_indoor];
-            // std::cout << "w1: " << w1 << std::endl;
-            if (w1 > 0.0)
-            {
-                AtPA /= w1;
-                AtPB /= w1;
-            }
-            // std::cout <<"!";
-        }
-    }
-
-    // int index_bucket_indoor = (indoor_bucket.normal_vector.x() + 1.0) * 0.5 * 255.0;
-
-    // indoor_bucket.number_of_hits
-    // indoor_bucket.numb
-    /////
-
-    out_AtPA += AtPA;
-    out_AtPB += AtPB;
-}
-
-// Helper to process outdoor bucket contribution
-static void add_outdoor_hessian_contribution(
-    const NDT::Bucket& outdoor_bucket,
-    const Eigen::Vector3d& point_source,
-    const TaitBryanPoseWithTrig& pose_trig,
-    const Eigen::Vector3d& viewport,
-    const bool ablation_study_use_view_point_and_normal_vectors,
-    const bool ablation_study_use_planarity,
-    Eigen::Matrix<double, 6, 6, Eigen::RowMajor>& out_AtPA,
-    Eigen::Matrix<double, 6, 1>& out_AtPB,
-    const std::vector<double>& table_buckets_nv_outdoor,
-    bool ablation_study_use_anisotropic_weighting)
-{
-    // Use precomputed cov_inverse from update_rgd
-    const Eigen::Matrix3d& infm = outdoor_bucket.cov_inverse;
-    constexpr double threshold = 100000.0;
-
-    if ((infm.array() > threshold).any() || (infm.array() < -threshold).any())
-        return;
-
-    // Buckets with < 3 points have normal_vector == Zero (default-initialized),
-    // so dot product is 0 and this check passes - they still contribute to the Hessian.
-    if (ablation_study_use_view_point_and_normal_vectors)
-    {
-        if (outdoor_bucket.normal_vector.dot(viewport - outdoor_bucket.mean) < 0)
-            return;
-    }
-
-    const TaitBryanPose& pose_s = pose_trig.pose;
-
-    Eigen::Matrix<double, 6, 6, Eigen::RowMajor> AtPA;
-    point_to_point_source_to_target_tait_bryan_wc_AtPA_simplified_precomputed_trig(
-        AtPA,
-        pose_s.px,
-        pose_s.py,
-        pose_s.pz,
-        pose_trig.sin_om,
-        pose_trig.cos_om,
-        pose_trig.sin_fi,
-        pose_trig.cos_fi,
-        pose_trig.sin_ka,
-        pose_trig.cos_ka,
-        point_source.x(),
-        point_source.y(),
-        point_source.z(),
-        infm(0, 0),
-        infm(0, 1),
-        infm(0, 2),
-        infm(1, 0),
-        infm(1, 1),
-        infm(1, 2),
-        infm(2, 0),
-        infm(2, 1),
-        infm(2, 2));
-
-    Eigen::Matrix<double, 6, 1> AtPB;
-    point_to_point_source_to_target_tait_bryan_wc_AtPB_simplified_precomputed_trig(
-        AtPB,
-        pose_s.px,
-        pose_s.py,
-        pose_s.pz,
-        pose_trig.sin_om,
-        pose_trig.cos_om,
-        pose_trig.sin_fi,
-        pose_trig.cos_fi,
-        pose_trig.sin_ka,
-        pose_trig.cos_ka,
-        point_source.x(),
-        point_source.y(),
-        point_source.z(),
-        infm(0, 0),
-        infm(0, 1),
-        infm(0, 2),
-        infm(1, 0),
-        infm(1, 1),
-        infm(1, 2),
-        infm(2, 0),
-        infm(2, 1),
-        infm(2, 2),
-        outdoor_bucket.mean.x(),
-        outdoor_bucket.mean.y(),
-        outdoor_bucket.mean.z());
-
-    // Outdoor uses ONLY planarity weighting (no norm)
-    if (ablation_study_use_planarity)
-    {
-        // TODO: this can be precalculated during RGD update (and it's better to use closed-form solver)
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen_solver(outdoor_bucket.cov, Eigen::ComputeEigenvectors);
-        const auto eigen_values = eigen_solver.eigenvalues();
-        const double ev1 = eigen_values.x();
-        const double ev2 = eigen_values.y();
-        const double ev3 = eigen_values.z();
-        const double sum_ev = ev1 + ev2 + ev3;
-        const double planarity = 1.0 - ((3.0 * ev1 / sum_ev) * (3.0 * ev2 / sum_ev) * (3.0 * ev3 / sum_ev));
-        AtPA *= planarity;
-        AtPB *= planarity;
-    }
-
-    if (ablation_study_use_anisotropic_weighting)
-    {
-        double x = outdoor_bucket.normal_vector.x();
-        double y = outdoor_bucket.normal_vector.y();
-        double z = outdoor_bucket.normal_vector.z();
-
-        if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
-        {
-            int index_bucket_outdoor = normal_vector_bucket_index(x, y, z);
-
-            double w1 = table_buckets_nv_outdoor[index_bucket_outdoor];
-            // std::cout << "w1: " << w1 << std::endl;
-            if (w1 > 0.0)
-            {
-                AtPA /= w1;
-                AtPB /= w1;
-            }
-            // std::cout <<"!";
-        }
-    }
-
-    out_AtPA += AtPA;
-    out_AtPB += AtPB;
-}
-
-// Unified hessian function that handles indoor and optionally outdoor contributions. The point's buckets come from
-// lookup_point_buckets(): null when out of range, not found, or (outdoor) not used.
-static void compute_hessian(
-    const Point3Di& point,
-    const PointBuckets& buckets,
-    const std::vector<Eigen::Affine3d>& trajectory,
-    const std::vector<TaitBryanPoseWithTrig>& tait_bryan_poses,
-    const bool ablation_study_use_view_point_and_normal_vectors,
-    const bool ablation_study_use_planarity,
-    const bool ablation_study_use_norm,
-    Eigen::Matrix<double, 6, 6, Eigen::RowMajor>& out_AtPA,
-    Eigen::Matrix<double, 6, 1>& out_AtPB,
-    const bool& ablation_study_use_threshold_outer_rgd,
-    const double& convergence_result,
-    const double& convergence_delta_threshold_outer_rgd,
-    const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor,
-    bool ablation_study_use_anisotropic_weighting)
-{
-    if (!buckets.indoor && !buckets.outdoor)
-        return;
-
-    const Eigen::Vector3d& point_source = point.point;
-    const TaitBryanPoseWithTrig& pose_trig = tait_bryan_poses[point.index_pose];
-    const Eigen::Vector3d viewport = trajectory[point.index_pose].translation();
-
-    // Indoor contribution
-    if (const NDT::Bucket* indoor = buckets.indoor)
-    {
-        if (indoor->number_of_points != -1 && indoor->number_of_hits < 20)
-        {
-            add_indoor_hessian_contribution(
-                *indoor,
-                point_source,
-                pose_trig,
-                viewport,
-                ablation_study_use_view_point_and_normal_vectors,
-                ablation_study_use_planarity,
-                ablation_study_use_norm,
-                table_buckets_nv_indoor,
-                out_AtPA,
-                out_AtPB,
-                ablation_study_use_anisotropic_weighting);
-        }
-    }
-
-    // Outdoor contribution (only when hierarchical mode and range >= 5.0)
-
-    bool check_threshold_outdoor_rgd = true;
-    if (ablation_study_use_threshold_outer_rgd)
-    {
-        // const bool ablation_study_use_threshold_outer,
-        // const double convergence_delta_threshold_outer_rgd,
-        // const double convergence_result)
-
-        // janusz
-
-        if (convergence_result > convergence_delta_threshold_outer_rgd)
-        {
-            check_threshold_outdoor_rgd = false;
-        }
-    }
-
-    if (const NDT::Bucket* outdoor = buckets.outdoor; outdoor && check_threshold_outdoor_rgd)
-    {
-        if (outdoor->number_of_points != -1 && outdoor->number_of_hits < 20)
-        {
-            add_outdoor_hessian_contribution(
-                *outdoor,
-                point_source,
-                pose_trig,
-                viewport,
-                ablation_study_use_view_point_and_normal_vectors,
-                ablation_study_use_planarity,
-                out_AtPA,
-                out_AtPB,
-                table_buckets_nv_outdoor,
-                ablation_study_use_anisotropic_weighting);
-        }
-    }
+    if (nv_count > 0.0)
+        sums.add_divided(contribution, nv_count);
+    else
+        sums.add(contribution);
 }
 
 void optimize_lidar_odometry(
@@ -1104,24 +795,14 @@ void optimize_lidar_odometry(
     double w_motion_model_y = 1.0 / (lidar_odometry_motion_model_y_1_sigma_m * lidar_odometry_motion_model_y_1_sigma_m);
     double w_motion_model_z = 1.0 / (lidar_odometry_motion_model_z_1_sigma_m * lidar_odometry_motion_model_z_1_sigma_m);
 
-    std::vector<Eigen::Triplet<double>> tripletListA;
-    std::vector<Eigen::Triplet<double>> tripletListP;
-    std::vector<Eigen::Triplet<double>> tripletListB;
-
-    tripletListA.reserve(6);
-    tripletListP.reserve(6);
-    tripletListB.reserve(6);
-
-    Eigen::MatrixXd AtPAndt(intermediate_trajectory.size() * 6, intermediate_trajectory.size() * 6);
-    AtPAndt.setZero();
-    Eigen::MatrixXd AtPBndt(intermediate_trajectory.size() * 6, 1);
-    AtPBndt.setZero();
+    PoseChainSolver& solver = hessian_chunks.solver;
+    solver.reset(intermediate_trajectory.size());
 
     // Pre-compute TaitBryanPose conversions with sin/cos for all trajectory poses
-    std::vector<TaitBryanPoseWithTrig> tait_bryan_poses;
-    tait_bryan_poses.reserve(intermediate_trajectory.size());
+    std::vector<PoseTerms> pose_terms;
+    pose_terms.reserve(intermediate_trajectory.size());
     for (const auto& pose : intermediate_trajectory)
-        tait_bryan_poses.emplace_back(pose_tait_bryan_from_affine_matrix(pose));
+        pose_terms.emplace_back(pose_tait_bryan_from_affine_matrix(pose));
 
     HDMAP_ZONE_END(pre_hessian);
 
@@ -1129,24 +810,17 @@ void optimize_lidar_odometry(
     const size_t num_points = intermediate_points.size();
     const size_t num_poses = intermediate_trajectory.size();
 
-    using Mat6x6 = Eigen::Matrix<double, 6, 6, Eigen::RowMajor>;
-    using Vec6x1 = Eigen::Matrix<double, 6, 1>;
-
     constexpr size_t NUM_CHUNKS = 64; // must be >= max number of CPU cores
     const size_t num_chunks = std::min(NUM_CHUNKS, num_points);
     const size_t chunk_size = (num_points + num_chunks - 1) / num_chunks;
 
-    // Per-chunk per-pose accumulators: chunk_AtPA[chunk][pose]
+    // Per-chunk per-pose accumulators: sums[chunk * num_poses + pose]
     HDMAP_ZONE_BEGIN(hessian_alloc, "hessian_alloc");
-    std::vector<std::vector<Mat6x6>>& chunk_AtPA = hessian_chunks.AtPA;
-    std::vector<std::vector<Vec6x1>>& chunk_AtPB = hessian_chunks.AtPB;
-    chunk_AtPA.resize(num_chunks);
-    chunk_AtPB.resize(num_chunks);
-    for (size_t c = 0; c < num_chunks; ++c)
-    {
-        chunk_AtPA[c].resize(num_poses);
-        chunk_AtPB[c].resize(num_poses);
-    }
+    std::vector<PointToPointSums>& sums = hessian_chunks.sums;
+    std::vector<PointToPointSums>& pose_sums = hessian_chunks.pose_sums;
+    std::vector<Eigen::Affine3d>& sums_trajectory = hessian_chunks.sums_trajectory;
+    sums.resize(num_chunks * num_poses);
+    pose_sums.resize(num_poses);
     HDMAP_ZONE_END(hessian_alloc);
 
     // table_buckets_nv.resize(256 * 256 * 256, 0.0);
@@ -1170,54 +844,95 @@ void optimize_lidar_odometry(
     // Each chunk processes a fixed range of points and accumulates into its own
     // per-pose matrices. Fixed chunk boundaries guarantee identical accumulation
     // order for both ST and MT paths.
+    const bool use_outdoor = !ablation_study_use_threshold_outer_rgd || !(convergence_result > convergence_delta_threshold_outer_rgd);
+
+    // A pose that is bitwise the same keeps its sums, unless a bucket changed: that can change the weights of any point.
+    const bool keep_sums =
+        !hessian_chunks.buckets_changed && hessian_chunks.sums_use_outdoor == use_outdoor && sums_trajectory.size() == num_poses;
+    std::vector<char> pose_changed(num_poses, 1);
+    if (keep_sums)
+        for (size_t p = 0; p < num_poses; ++p)
+            pose_changed[p] = std::memcmp(sums_trajectory[p].data(), intermediate_trajectory[p].data(), 16 * sizeof(double)) != 0;
+    const bool any_pose_changed = std::find(pose_changed.begin(), pose_changed.end(), 1) != pose_changed.end();
+    sums_trajectory = intermediate_trajectory;
+    hessian_chunks.sums_use_outdoor = use_outdoor;
+
     auto process_chunk = [&](size_t chunk)
     {
         const size_t begin = chunk * chunk_size;
         const size_t end = std::min(begin + chunk_size, num_points);
 
+        PointToPointSums* chunk_sums = sums.data() + chunk * num_poses;
         for (size_t p = 0; p < num_poses; ++p)
-        {
-            chunk_AtPA[chunk][p].setZero();
-            chunk_AtPB[chunk][p].setZero();
-        }
+            if (pose_changed[p])
+                chunk_sums[p] = PointToPointSums{};
 
         for (size_t i = begin; i < end; ++i)
         {
+            // from lookup_point_buckets(): null when out of range, not found, or (outdoor) not used
+            const PointBuckets& buckets = point_buckets[i];
+            const bool add_indoor = is_usable_target(buckets.indoor);
+            const bool add_outdoor = use_outdoor && is_usable_target(buckets.outdoor);
+            if (!add_indoor && !add_outdoor)
+                continue;
+
             const int pose = intermediate_points[i].index_pose;
-            compute_hessian(
-                intermediate_points[i],
-                point_buckets[i],
-                intermediate_trajectory,
-                tait_bryan_poses,
-                ablation_study_use_view_point_and_normal_vectors,
-                ablation_study_use_planarity,
-                ablation_study_use_norm,
-                chunk_AtPA[chunk][pose],
-                chunk_AtPB[chunk][pose],
-                ablation_study_use_threshold_outer_rgd,
-                convergence_result,
-                convergence_delta_threshold_outer_rgd,
-                table_buckets_nv_indoor,
-                table_buckets_nv_outdoor,
-                ablation_study_use_anisotropic_weighting);
+            if (!pose_changed[pose])
+                continue;
+
+            const Eigen::Vector3d& point = intermediate_points[i].point;
+            const PointTerms point_terms(pose_terms[pose], point);
+
+            const auto add = [&](const NDT::Bucket& bucket, double norm, const std::vector<double>& table_buckets_nv, int nv_bin)
+            {
+                add_bucket_contribution(
+                    bucket,
+                    pose_terms[pose],
+                    point_terms,
+                    norm,
+                    ablation_study_use_view_point_and_normal_vectors,
+                    ablation_study_use_planarity,
+                    ablation_study_use_anisotropic_weighting && nv_bin >= 0 ? table_buckets_nv[nv_bin] : 0.0,
+                    chunk_sums[pose]);
+            };
+
+            if (add_indoor)
+                add(*buckets.indoor, ablation_study_use_norm ? point.norm() : 1.0, table_buckets_nv_indoor, buckets.nv_bin_indoor);
+            if (add_outdoor) // no norm weighting
+                add(*buckets.outdoor, 1.0, table_buckets_nv_outdoor, buckets.nv_bin_outdoor);
         }
     };
 
-    if (multithread)
-        tbb::parallel_for(size_t(0), num_chunks, process_chunk);
-    else
-        for (size_t c = 0; c < num_chunks; ++c)
-            process_chunk(c);
+    if (any_pose_changed)
+    {
+        if (multithread)
+            tbb::parallel_for(size_t(0), num_chunks, process_chunk);
+        else
+            for (size_t c = 0; c < num_chunks; ++c)
+                process_chunk(c);
+    }
 
     // Reduce chunk accumulators in fixed order
     HDMAP_ZONE_BEGIN(hessian_sum, "hessian_sum");
-    for (size_t chunk = 0; chunk < num_chunks; ++chunk)
+    for (size_t p = 0; p < num_poses; ++p)
     {
-        for (size_t p = 0; p < num_poses; ++p)
+        if (pose_changed[p])
         {
-            const int c = p * 6;
-            AtPAndt.block<6, 6>(c, c) += chunk_AtPA[chunk][p];
-            AtPBndt.block<6, 1>(c, 0) -= chunk_AtPB[chunk][p];
+            PointToPointSums sum; // a local variable: adding directly to pose_sums is slower
+            for (size_t chunk = 0; chunk < num_chunks; ++chunk)
+                sum.add(sums[chunk * num_poses + p]);
+            pose_sums[p] = sum;
+        }
+        const PointToPointSums& total = pose_sums[p];
+
+        // the solver reads only the lower triangle
+        PoseChainSolver::Block& diagonal = solver.diagonal(p);
+        size_t k = 0;
+        for (int row = 0; row < 6; ++row)
+        {
+            for (int col = 0; col <= row; ++col)
+                diagonal(row, col) += total.values[k++];
+            solver.rhs(p)[row] -= total.values[PointToPointSums::AtPB_offset + row];
         }
     }
     HDMAP_ZONE_END(hessian_sum);
@@ -1325,102 +1040,33 @@ void optimize_lidar_odometry(
             w_motion_model_fi * cauchy(relative_pose_measurement_odo(4, 0), 1), // 100000000, //
             w_motion_model_ka * cauchy(relative_pose_measurement_odo(5, 0), 1));
 
-        int ic_1 = odo_edges[i].first * 6;
-        int ic_2 = odo_edges[i].second * 6;
-
-        for (int row = 0; row < 6; row++)
-        {
-            for (int col = 0; col < 6; col++)
-            {
-                AtPAndt(ic_1 + row, ic_1 + col) += AtPAodo(row, col);
-                AtPAndt(ic_1 + row, ic_2 + col) += AtPAodo(row, col + 6);
-                AtPAndt(ic_2 + row, ic_1 + col) += AtPAodo(row + 6, col);
-                AtPAndt(ic_2 + row, ic_2 + col) += AtPAodo(row + 6, col + 6);
-            }
-        }
-
-        for (int row = 0; row < 6; row++)
-        {
-            AtPBndt(ic_1 + row, 0) -= AtPBodo(row, 0);
-            AtPBndt(ic_2 + row, 0) -= AtPBodo(row + 6, 0);
-        }
+        const size_t first = odo_edges[i].first;
+        const size_t second = odo_edges[i].second; // always first + 1
+        solver.diagonal(first) += AtPAodo.block<6, 6>(0, 0);
+        solver.below_diagonal(first) += AtPAodo.block<6, 6>(6, 0);
+        solver.diagonal(second) += AtPAodo.block<6, 6>(6, 6);
+        solver.rhs(first) -= AtPBodo.segment<6>(0);
+        solver.rhs(second) -= AtPBodo.segment<6>(6);
     }
 
-    int ic = 0;
-    int ir = tripletListB.size();
-    tripletListA.emplace_back(ir, ic * 6 + 0, 1);
-    tripletListA.emplace_back(ir + 1, ic * 6 + 1, 1);
-    tripletListA.emplace_back(ir + 2, ic * 6 + 2, 1);
-    tripletListA.emplace_back(ir + 3, ic * 6 + 3, 1);
-    tripletListA.emplace_back(ir + 4, ic * 6 + 4, 1);
-    tripletListA.emplace_back(ir + 5, ic * 6 + 5, 1);
+    // the first pose stays where it is
+    PoseChainSolver::Segment w_fix_origin;
+    w_fix_origin << 1.0 / (lidar_odometry_motion_model_fix_origin_x_1_sigma_m * lidar_odometry_motion_model_fix_origin_x_1_sigma_m),
+        1.0 / (lidar_odometry_motion_model_fix_origin_y_1_sigma_m * lidar_odometry_motion_model_fix_origin_y_1_sigma_m),
+        1.0 / (lidar_odometry_motion_model_fix_origin_z_1_sigma_m * lidar_odometry_motion_model_fix_origin_z_1_sigma_m),
+        1.0 / (lidar_odometry_motion_model_fix_origin_om_1_sigma_deg * lidar_odometry_motion_model_fix_origin_om_1_sigma_deg),
+        1.0 / (lidar_odometry_motion_model_fix_origin_fi_1_sigma_deg * lidar_odometry_motion_model_fix_origin_fi_1_sigma_deg),
+        1.0 / (lidar_odometry_motion_model_fix_origin_ka_1_sigma_deg * lidar_odometry_motion_model_fix_origin_ka_1_sigma_deg);
+    if (num_poses > 0)
+        solver.diagonal(0).diagonal() += w_fix_origin;
 
-    tripletListP.emplace_back(
-        ir, ir, 1.0 / (lidar_odometry_motion_model_fix_origin_x_1_sigma_m * lidar_odometry_motion_model_fix_origin_x_1_sigma_m));
-    tripletListP.emplace_back(
-        ir + 1, ir + 1, 1.0 / (lidar_odometry_motion_model_fix_origin_y_1_sigma_m * lidar_odometry_motion_model_fix_origin_y_1_sigma_m));
-    tripletListP.emplace_back(
-        ir + 2, ir + 2, 1.0 / (lidar_odometry_motion_model_fix_origin_z_1_sigma_m * lidar_odometry_motion_model_fix_origin_z_1_sigma_m));
-    tripletListP.emplace_back(
-        ir + 3,
-        ir + 3,
-        1.0 / (lidar_odometry_motion_model_fix_origin_om_1_sigma_deg * lidar_odometry_motion_model_fix_origin_om_1_sigma_deg));
-    tripletListP.emplace_back(
-        ir + 4,
-        ir + 4,
-        1.0 / (lidar_odometry_motion_model_fix_origin_fi_1_sigma_deg * lidar_odometry_motion_model_fix_origin_fi_1_sigma_deg));
-    tripletListP.emplace_back(
-        ir + 5,
-        ir + 5,
-        1.0 / (lidar_odometry_motion_model_fix_origin_ka_1_sigma_deg * lidar_odometry_motion_model_fix_origin_ka_1_sigma_deg));
+    for (size_t p = 0; p < num_poses; ++p)
+        solver.diagonal(p).diagonal().array() += lm_factor;
 
-    tripletListB.emplace_back(ir, 0, 0);
-    tripletListB.emplace_back(ir + 1, 0, 0);
-    tripletListB.emplace_back(ir + 2, 0, 0);
-    tripletListB.emplace_back(ir + 3, 0, 0);
-    tripletListB.emplace_back(ir + 4, 0, 0);
-    tripletListB.emplace_back(ir + 5, 0, 0);
-
-    Eigen::SparseMatrix<double> matA(tripletListB.size(), intermediate_trajectory.size() * 6);
-    Eigen::SparseMatrix<double> matP(tripletListB.size(), tripletListB.size());
-    Eigen::SparseMatrix<double> matB(tripletListB.size(), 1);
-
-    matA.setFromTriplets(tripletListA.begin(), tripletListA.end());
-    matP.setFromTriplets(tripletListP.begin(), tripletListP.end());
-    matB.setFromTriplets(tripletListB.begin(), tripletListB.end());
-
-    Eigen::SparseMatrix<double> AtPA(intermediate_trajectory.size() * 6, intermediate_trajectory.size() * 6);
-    Eigen::SparseMatrix<double> AtPB(intermediate_trajectory.size() * 6, 1);
-
-    {
-        Eigen::SparseMatrix<double> AtP = matA.transpose() * matP;
-        AtPA = (AtP)*matA;
-        AtPB = (AtP)*matB;
-    }
-
-    tripletListA.clear();
-    tripletListP.clear();
-    tripletListB.clear();
-
-    AtPA += AtPAndt.sparseView();
-    AtPB += AtPBndt.sparseView();
-
-    Eigen::SparseMatrix<double> AtPA_I(intermediate_trajectory.size() * 6, intermediate_trajectory.size() * 6);
-    AtPA_I.setIdentity();
-    AtPA_I *= lm_factor;
-    AtPA += (AtPA_I);
-
-    Eigen::SimplicialCholesky<Eigen::SparseMatrix<double>> solver(AtPA);
-    Eigen::SparseMatrix<double> x = solver.solve(AtPB);
-    std::vector<double> h_x;
-    h_x.reserve(intermediate_trajectory.size() * 6);
-
-    for (int k = 0; k < x.outerSize(); ++k)
-        for (Eigen::SparseMatrix<double>::InnerIterator it(x, k); it; ++it)
-            h_x.push_back(it.value());
+    const Eigen::VectorXd& h_x = solver.solve();
 
     delta = 1000000.0;
-    if (h_x.size() == 6 * intermediate_trajectory.size())
+    if ((h_x.array() != 0.0).all()) // an update with a zero in it is not applied
     {
         int counter = 0;
 
@@ -2085,15 +1731,29 @@ bool process_worker_step_lidar_odometry_core(
     std::vector<PointBuckets> point_buckets(num_points);
     std::vector<std::vector<std::pair<int, int>>> nv_changes_indoor(num_lookup_chunks), nv_changes_outdoor(num_lookup_chunks);
     std::vector<LookupStats> chunk_lookup_stats(num_lookup_chunks);
+    CellExitTracker cell_exits(num_points, num_lookup_chunks, worker_data.intermediate_trajectory);
     const auto lookup_point_buckets = [&](bool again)
     {
+        hessian_chunks.buckets_changed = !again;
+        cell_exits.add_motion(worker_data.intermediate_trajectory);
+        bool any_lookup = false;
+        for (size_t c = 0; c < num_lookup_chunks && !any_lookup; ++c)
+            any_lookup = cell_exits.chunk_needs_lookup(c);
+        if (!any_lookup)
+            return;
+
+        std::atomic<bool> buckets_changed{ !again };
         auto process_chunk = [&](size_t chunk)
         {
+            bool changed = false;
             auto& changes_indoor = nv_changes_indoor[chunk];
             auto& changes_outdoor = nv_changes_outdoor[chunk];
             auto& stats = chunk_lookup_stats[chunk];
             changes_indoor.clear();
             changes_outdoor.clear();
+            if (!cell_exits.chunk_needs_lookup(chunk))
+                return;
+            cell_exits.start_chunk(chunk);
 
             const size_t begin = chunk * lookup_chunk_size;
             const size_t end = std::min(begin + lookup_chunk_size, num_points);
@@ -2104,7 +1764,11 @@ bool process_worker_step_lidar_odometry_core(
                     continue;
 
                 const int pose = intermediate_points[i].index_pose;
+                if (!cell_exits.point_needs_lookup(chunk, i, pose))
+                    continue;
+
                 const Eigen::Vector3d point_global = worker_data.intermediate_trajectory[pose] * intermediate_points[i].point;
+                double wall_distance = CellExitTracker::wall_distance(point_global, bucket_size_indoor);
                 PointBuckets& pb = point_buckets[i];
 
                 const auto indoor_key = get_rgd_index_3d(point_global, bucket_size_indoor);
@@ -2113,7 +1777,9 @@ bool process_worker_step_lidar_odometry_core(
                     const auto indoor_it = params.buckets_indoor.find(indoor_key);
                     ++stats.indoor_lookups;
                     pb.key_indoor = indoor_key;
+                    const NDT::Bucket* previous = pb.indoor;
                     pb.indoor = indoor_it != params.buckets_indoor.end() ? &indoor_it->second : nullptr;
+                    changed |= pb.indoor != previous;
                     const int bin = nv_bin_of(pb.indoor);
                     if (bin != pb.nv_bin_indoor)
                         changes_indoor.emplace_back(pb.nv_bin_indoor, bin);
@@ -2122,20 +1788,26 @@ bool process_worker_step_lidar_odometry_core(
 
                 if (params.ablation_study_use_hierarchical_rgd && range_squared >= outdoor_range_squared)
                 {
+                    wall_distance = std::min(wall_distance, CellExitTracker::wall_distance(point_global, bucket_size_outdoor));
                     const auto outdoor_key = get_rgd_index_3d(point_global, bucket_size_outdoor);
                     if (!again || outdoor_key != pb.key_outdoor)
                     {
                         const auto outdoor_it = params.buckets_outdoor.find(outdoor_key);
                         ++stats.outdoor_lookups;
                         pb.key_outdoor = outdoor_key;
+                        const NDT::Bucket* previous = pb.outdoor;
                         pb.outdoor = outdoor_it != params.buckets_outdoor.end() ? &outdoor_it->second : nullptr;
+                        changed |= pb.outdoor != previous;
                         const int bin = nv_bin_of(pb.outdoor);
                         if (bin != pb.nv_bin_outdoor)
                             changes_outdoor.emplace_back(pb.nv_bin_outdoor, bin);
                         pb.nv_bin_outdoor = bin;
                     }
                 }
+                cell_exits.set_limit(chunk, i, pose, std::sqrt(range_squared), wall_distance);
             }
+            if (changed)
+                buckets_changed = true;
         };
 
         if (params.useMultithread)
@@ -2147,6 +1819,7 @@ bool process_worker_step_lidar_odometry_core(
             for (size_t c = 0; c < num_lookup_chunks; ++c)
                 process_chunk(c);
         }
+        hessian_chunks.buckets_changed = buckets_changed;
 
         if (!params.ablation_study_use_anisotropic_weighting)
             return;
@@ -2451,6 +2124,8 @@ static bool compute_step_2_impl(
     double acc_distance = 0.0;
     int64_t total_iterations = 0;
     double total_optimization_time_seconds = 0.0;
+    double total_map_update_time_seconds = 0.0;
+    int64_t total_map_updates = 0;
     LookupStats lookup_stats;
     std::vector<Point3Di> points_global;
     std::optional<Eigen::Affine3d> last_map_update_pose;
@@ -2748,10 +2423,24 @@ static bool compute_step_2_impl(
                 // if(reference_points.size() == 0){
                 HDMAP_ZONE_BEGIN(update_rgd_after, "update_rgd");
 
+                const auto revision_before_update = params.buckets_indoor_revision;
+                spdlog::stopwatch stopwatch_map_update;
                 process_worker_step_update_rgd_after(
                     acc_distance, params, points_global, worker_data[i], lookup_stats, intermediate_points, last_map_update_pose);
+                const double elapsed_seconds_map_update = stopwatch_map_update.elapsed().count();
 
                 HDMAP_ZONE_END(update_rgd_after);
+
+                // the revision stays the same when the update was skipped (small translation or large rotation)
+                const bool map_updated = params.buckets_indoor_revision != revision_before_update;
+                total_map_update_time_seconds += elapsed_seconds_map_update;
+                total_map_updates += map_updated ? 1 : 0;
+                spdlog::info(
+                    "map update - {} / {} in {:.3f} [ms]{}",
+                    i + 1,
+                    worker_data.size(),
+                    elapsed_seconds_map_update * 1000.0,
+                    map_updated ? "" : " (skipped)");
             }
 
             if (params.publish_processing_head && !worker_data[i].intermediate_trajectory.empty())
@@ -2783,6 +2472,7 @@ static bool compute_step_2_impl(
         spdlog::info("total_optimization_time: {:.2f}s", total_optimization_time_seconds);
         const double avg_iteration_ms = (total_iterations > 0) ? (total_optimization_time_seconds * 1000.0 / total_iterations) : 0.0;
         spdlog::info("avg_iteration_time: {:.3f}ms", avg_iteration_ms);
+        spdlog::info("total_map_update_time: {:.2f}s in {} updates", total_map_update_time_seconds, total_map_updates);
         spdlog::debug("lookup_stats: indoor={} outdoor_lookups={}", lookup_stats.indoor_lookups, lookup_stats.outdoor_lookups);
         spill.finish();
         return true;
