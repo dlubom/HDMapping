@@ -16,6 +16,11 @@ target_include_directories(step2_pose_graph_ndt PRIVATE
     ${THIRDPARTY_DIRECTORY}/doctest ${step2_dir} "$<TARGET_PROPERTY:${step2},INCLUDE_DIRECTORIES>")
 target_compile_definitions(step2_pose_graph_ndt PRIVATE "$<TARGET_PROPERTY:${step2},COMPILE_DEFINITIONS>")
 target_compile_options(step2_pose_graph_ndt PRIVATE "$<TARGET_PROPERTY:${step2},COMPILE_OPTIONS>")
-target_link_libraries(step2_pose_graph_ndt PRIVATE "$<TARGET_PROPERTY:${step2},LINK_LIBRARIES>")
+# Step 2's link list can itself contain generator expressions on MSVC.
+target_link_libraries(step2_pose_graph_ndt PRIVATE
+    "$<TARGET_GENEX_EVAL:${step2},$<TARGET_PROPERTY:${step2},LINK_LIBRARIES>>")
+# Windows and macOS package every executable in bin.
+set_target_properties(step2_pose_graph_ndt PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+hdmapping_copy_runtime_dlls(step2_pose_graph_ndt)
 add_test(NAME step2_pose_graph_ndt COMMAND step2_pose_graph_ndt)
 set_tests_properties(step2_pose_graph_ndt PROPERTIES LABELS integration)
