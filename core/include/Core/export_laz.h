@@ -335,7 +335,10 @@ inline void save_processed_pc(
         output_point->num_extra_bytes = input_point->num_extra_bytes;
         output_point->gps_time = input_point->gps_time;
         output_point->point_source_ID = point_source_id;
-        memcpy(output_point->extra_bytes, input_point->extra_bytes, output_point->num_extra_bytes);
+        if (output_point->num_extra_bytes > 0)
+        {
+            memcpy(output_point->extra_bytes, input_point->extra_bytes, output_point->num_extra_bytes);
+        }
 
         if (laszip_write_point(laszip_writer))
         {
