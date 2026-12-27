@@ -21,7 +21,8 @@ TEST_CASE("Separate global scan export handles LAZ points without extra bytes")
     }
     SUBCASE("Scan recentered on import")
     {
-        REQUIRE(exportLaz(input.string(), { { 1, 2, 3 } }, { 42 }, { 1.25 }, 10, 20, 30));
+        // The LAS header offset can differ from both the import and export offsets.
+        REQUIRE(exportLaz(input.string(), { { 6, 12, 18 } }, { 42 }, { 1.25 }, 5, 10, 15));
         clouds.offset = Eigen::Vector3d(10, 20, 30);
     }
     REQUIRE(clouds.load_whu_tls({ input.string() }, false, 0.1, 0.1, 0.1, false, false));
@@ -38,7 +39,7 @@ TEST_CASE("Separate global scan export handles LAZ points without extra bytes")
     REQUIRE(reference.points_local.size() == 1);
     CHECK(reference.points_local.front().isApprox(Eigen::Vector3d(118, 231, 343)));
 
-    save_processed_pc(input, output, pose, clouds.offset);
+    save_processed_pc(input, output, pose, clouds.offset, false, 0, clouds.load_offset);
     PointCloud scan;
     REQUIRE(scan.load_pc(output.string(), false));
     REQUIRE(scan.points_local.size() == 1);
