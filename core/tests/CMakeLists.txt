@@ -16,6 +16,7 @@ add_executable(hdmapping_core_tests
     test_kml_placemarks.cpp
     test_point_cloud_decimate.cpp
     test_point_cloud_las_colors.cpp
+    test_processed_scan.cpp
     test_resso_scan_names.cpp
     test_save_poses.cpp
     test_session_control_points.cpp
