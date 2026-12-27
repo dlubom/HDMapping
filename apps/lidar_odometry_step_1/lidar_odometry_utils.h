@@ -23,6 +23,8 @@
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
 
 #include "output_folders.h"
+#include "point_to_point_sums.h"
+#include "pose_chain_solver.h"
 
 #include <Core/ndt.h>
 #include <Core/structures.h>
@@ -529,12 +531,17 @@ bool save_poses(const std::string& file_name, const std::vector<Eigen::Affine3d>
 
 fs::path get_next_result_path(const std::string& working_directory);
 
-//! Per-chunk, per-pose sums of the normal equations in optimize_lidar_odometry. The caller keeps one per run: its memory
-//! is reused from one iteration to the next and is never shared between two runs.
+//! Per-chunk, per-pose sums of the normal equations in optimize_lidar_odometry, and their solver. The caller keeps one
+//! per run: its memory is reused from one iteration to the next and is never shared between two runs.
 struct LidarOdometryHessianChunks
 {
-    std::vector<std::vector<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>>> AtPA;
-    std::vector<std::vector<Eigen::Matrix<double, 6, 1>>> AtPB;
+    std::vector<PointToPointSums> sums;
+    std::vector<PointToPointSums> pose_sums; //!< sums of all chunks, per pose
+    std::vector<Eigen::Affine3d> sums_trajectory; //!< the poses that the sums were computed at
+    bool sums_use_outdoor = false;
+    //! Set by the caller: a point's bucket is not the one of the previous call, so no sums can be kept.
+    bool buckets_changed = true;
+    PoseChainSolver solver;
 };
 
 // this function performs main LiDAR odometry calculations
