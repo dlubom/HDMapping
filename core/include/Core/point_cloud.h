@@ -89,6 +89,8 @@ public:
     std::vector<PointBucketIndexPair> index_pairs;
     std::vector<Bucket> buckets;
     std::string file_name;
+    //! Origin subtracted from this scan's source coordinates to obtain points_local.
+    Eigen::Vector3d load_offset = Eigen::Vector3d::Zero();
     // True when file_name does not exist on disk yet (e.g. scan imported from E57);
     // "Save session as" in step 2 exports the cloud as .laz next to the session.
     bool laz_in_memory_only = false;

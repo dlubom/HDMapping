@@ -211,6 +211,18 @@ inline bool exportLaz(
     return writer.close();
 }
 
+//! Restore the source coordinates so loading the saved session recenters the scan only once.
+inline bool save_session_scan(PointCloud& scan, const fs::path& path)
+{
+    const auto& origin = scan.load_offset;
+    if (!exportLaz(path.string(), scan.points_local, scan.intensities, scan.timestamps, origin.x(), origin.y(), origin.z()))
+        return false;
+
+    scan.file_name = path.string();
+    scan.laz_in_memory_only = false;
+    return true;
+}
+
 inline void save_processed_pc(
     const fs::path& file_path_in,
     const fs::path& file_path_put,

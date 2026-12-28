@@ -1329,12 +1329,14 @@ bool PointClouds::load_whu_tls(
     }
 
     // recenter point clouds around calculated offset
-    load_offset = offset;
-    if (!load_offset.isZero())
+    if (!offset.isZero())
     {
-        for (int i = 0; i < point_clouds.size(); i++)
-            for (int j = 0; j < point_clouds[i].points_local.size(); j++)
-                point_clouds[i].points_local[j] -= load_offset;
+        for (auto& pc : point_clouds)
+        {
+            pc.load_offset = offset;
+            for (auto& point : pc.points_local)
+                point -= pc.load_offset;
+        }
     }
 
     size_t total_points = 0;

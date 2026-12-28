@@ -3205,12 +3205,7 @@ void exportInMemoryPointClouds(const fs::path& dir, bool visible_only)
 
         const std::string laz_file_name = (dir / fs::path(pc.file_name).filename()).string();
         spdlog::info("Saving in-memory point cloud to: '{}'", laz_file_name);
-        if (exportLaz(laz_file_name, pc.points_local, pc.intensities, pc.timestamps))
-        {
-            pc.file_name = laz_file_name;
-            pc.laz_in_memory_only = false;
-        }
-        else
+        if (!save_session_scan(pc, laz_file_name))
             spdlog::error("Error saving file: '{}'", laz_file_name);
     }
 }
@@ -3367,11 +3362,13 @@ void finalizeScanSession(const std::string& sourceDir, bool fillInSession)
                 // save to folder
                 for (size_t i = 0; i < session.point_clouds_container.point_clouds.size(); i++)
                 {
-                    auto pc = session.point_clouds_container.point_clouds[i];
+                    auto& pc = session.point_clouds_container.point_clouds[i];
                     auto fpath = dir / fs::path(pc.file_name).filename();
-
-                    session.point_clouds_container.point_clouds[i].file_name = fpath.string();
-                    exportLaz(fpath.string(), pc.points_local, pc.intensities, pc.timestamps);
+                    if (!save_session_scan(pc, fpath))
+                    {
+                        spdlog::error("Error saving file: '{}'", fpath);
+                        return;
+                    }
 
                     // saving terajectory file
                     auto pathtrj = dir / ("trajectory_lio_" + std::to_string(i) + ".csv");

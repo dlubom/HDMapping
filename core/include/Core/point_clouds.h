@@ -31,8 +31,6 @@ public:
     bool xy_grid_01x01 = false;
 
     Eigen::Vector3d offset = Eigen::Vector3d(0, 0, 0);
-    //! Origin subtracted from the source scans on load, before any edits to the export offset.
-    Eigen::Vector3d load_offset = Eigen::Vector3d::Zero();
     Eigen::Vector3d offset_to_apply = Eigen::Vector3d(0, 0, 0);
     std::string folder_name;
     std::string out_folder_name;
