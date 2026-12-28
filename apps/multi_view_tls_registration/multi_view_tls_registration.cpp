@@ -46,7 +46,8 @@ void save_separately_to_las(const Session& session, fs::path outwd, std::string 
             std::cout << "file_out: " << file_path_put << std::endl;
             std::cout << "start save_processed_pc" << std::endl;
             bool compressed = (extension == ".laz");
-            save_processed_pc(file_path_in, file_path_put, p.m_pose, session.point_clouds_container.offset, compressed, psid);
+            save_processed_pc(
+                file_path_in, file_path_put, p.m_pose, session.point_clouds_container.offset, compressed, psid, p.load_offset);
             std::cout << "save_processed_pc finished" << std::endl;
         }
     }

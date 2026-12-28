@@ -153,6 +153,7 @@ bool PointCloud::load_pc(const std::string& input_file_name, bool load_cache_mod
     laszip_I64 p_count = 0;
 
     this->points_local.clear();
+    load_offset.setZero();
     this->intensities.clear();
     this->timestamps.clear();
     this->colors.clear();

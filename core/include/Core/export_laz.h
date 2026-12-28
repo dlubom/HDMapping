@@ -211,13 +211,26 @@ inline bool exportLaz(
     return writer.close();
 }
 
+//! Restore the source coordinates so loading the saved session recenters the scan only once.
+inline bool save_session_scan(PointCloud& scan, const fs::path& path)
+{
+    const auto& origin = scan.load_offset;
+    if (!exportLaz(path.string(), scan.points_local, scan.intensities, scan.timestamps, origin.x(), origin.y(), origin.z()))
+        return false;
+
+    scan.file_name = path.string();
+    scan.laz_in_memory_only = false;
+    return true;
+}
+
 inline void save_processed_pc(
     const fs::path& file_path_in,
     const fs::path& file_path_put,
     const Eigen::Affine3d& m_pose,
     const Eigen::Vector3d& offset,
     bool override_compressed = false,
-    unsigned short point_source_id = 0)
+    unsigned short point_source_id = 0,
+    const Eigen::Vector3d& load_offset = Eigen::Vector3d::Zero())
 {
     std::cout << "processing: " << file_path_in << std::endl;
 
@@ -263,11 +276,13 @@ inline void save_processed_pc(
     std::cout << "header before:" << std::endl;
     std::cout << header->x_offset << " " << header->y_offset << " " << header->z_offset << std::endl;
 
-    header->x_offset = offset.x();
-    header->y_offset = offset.y();
-    header->z_offset = offset.z();
+    // LASzip still uses the input header to decode each point.
+    laszip_header output_header = *header;
+    output_header.x_offset = offset.x();
+    output_header.y_offset = offset.y();
+    output_header.z_offset = offset.z();
 
-    if (laszip_set_header(laszip_writer, header))
+    if (laszip_set_header(laszip_writer, &output_header))
     {
         fprintf(stderr, "DLL ERROR: setting header pointer from laszip reader\n");
         std::abort();
@@ -317,8 +332,7 @@ inline void save_processed_pc(
         }
 
         Eigen::Vector3d pg = Eigen::Vector3d(input_coordinates[0], input_coordinates[1], input_coordinates[2]);
-        pg = m_pose * pg;
-        // adjustPoint(input_coordinates, m_pose);
+        pg = m_pose * (pg - load_offset) + offset;
         laszip_F64 output_coordinates[3];
         output_coordinates[0] = pg.x();
         output_coordinates[1] = pg.y();
