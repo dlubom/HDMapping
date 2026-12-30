@@ -13,9 +13,8 @@
 // emulation API (rlMatrixMode/rlBegin/rlVertex3f/... -- a software matrix
 // stack + immediate-mode layer that works under core profile) instead of
 // real gl*() calls. The handful of call sites that used to reach into
-// core's own legacy-GL .render()/::Render() methods (PointClouds::render(),
-// ManualPoseGraphLoopClosure::Render(), etc. -- compiled once into `core`,
-// shared with GLUT apps, so they can't be changed either) are replaced with
+// core's former legacy-GL .render()/::Render() methods (PointClouds::render(),
+// ManualPoseGraphLoopClosure::Render(), etc.) are replaced with
 // Core/raylib_render.hpp's ScanRenderer instead. See each local
 // function/global below for what it replaces.
 #include "external/glad.h"
@@ -105,9 +104,6 @@
 #include "multi_view_tls_registration.h"
 
 #include <HDMapping/HDMAPPING_ConfigureInfo.hpp>
-
-#include "WGS84toCartesian/WGS84toCartesian.hpp"
-#include "wgs84_do_puwg92/wgs84_do_puwg92.h"
 
 #include <proj.h>
 #ifdef _WIN32
@@ -257,7 +253,7 @@ void setNewRotationCenter(int x, int y);
 
 bool checkClHelp(int argc, char** argv);
 
-// GPU (rlgl-based) point cloud renderer -- replaces core's legacy-GL
+// GPU (rlgl-based) point cloud renderer -- replaces core's former legacy-GL
 // PointCloud::render()/PointClouds::render() (see Core/raylib_render.hpp).
 // Rebuilt on session load and whenever a scan's pose changes; syncPoses()
 // is called once per frame in display() as a safety net for pose-mutating
@@ -990,7 +986,6 @@ namespace fs = std::filesystem;
 static bool show_demo_window = true;
 static bool show_another_window = false;
 
-bool gnssWithOffset = false;
 bool tumSubtractFirstPose = false;
 
 // radio button selectors
@@ -4238,12 +4233,11 @@ void settings_gui()
 // setNewRotationCenter, checkClHelp, updateOrthoView, end3DMatrixStack) now
 // live in rl_utils.cpp/rl_utils.h -- see rl_utils.h's top comment.
 
-// Was ObservationPicking::render() (core/src/observation_picking.cpp) --
-// legacy-GL, compiled once into `core`, shared with the remaining GLUT
-// apps, so it can't be changed. Reimplemented here via rl* renames (the
+// Was ObservationPicking::render() (legacy-GL, removed from `core`).
+// Reimplemented here via rl* renames (the
 // original is pure immediate-mode grid/point/line drawing, no matrix-stack
-// work of its own). The per-intersection wireframe boxes (Intersection::
-// render(), also in `core`) and the GLUT-bitmap-font index labels are not
+// work of its own). The per-intersection wireframe boxes (formerly
+// Intersection::render()) and the GLUT-bitmap-font index labels are not
 // ported (a niche sub-feature of an already-niche picking mode) -- picking
 // itself and the current/committed observation markers below are.
 void observationPickingRender(const ObservationPicking& observation_picking)
@@ -4333,9 +4327,8 @@ static std::vector<double> cloudState(const PointClouds& point_clouds_container)
     return state;
 }
 
-// Was ManualPoseGraphLoopClosure::Render() (core/src/manual_pose_graph_loop_closure.cpp) --
-// legacy-GL, compiled once into `core`, shared with the remaining GLUT
-// apps, so it can't be changed. Reimplemented here using scan_renderer
+// Was ManualPoseGraphLoopClosure::Render() (legacy-GL, removed from
+// `core`). Reimplemented here using scan_renderer
 // (marks for source/target highlighting, straight from each scan's already-
 // cached GPU buffer) plus DrawSphere/DrawCylinderEx/DrawLine3D for the
 // green pose-sequence trail and the per-edge lines/flagpole markers (these
@@ -4643,9 +4636,8 @@ void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& cent
     rlEnd();
 }
 
-// Was GroundControlPoints::render() (core/src/ground_control_points.cpp) --
-// legacy-GL, compiled once into `core` and shared with the remaining GLUT
-// apps, so it can't be touched; reimplemented here with raylib's own
+// Was GroundControlPoints::render() (legacy-GL, removed from `core`);
+// reimplemented here with raylib's own
 // DrawLine3D (works against whatever rlgl projection/modelview is currently
 // active, same as renderLoopClosure()'s DrawSphere/DrawCylinderEx calls --
 // no BeginMode3D needed). Name/height text labels are handled separately by
@@ -4730,8 +4722,7 @@ void renderGroundControlPoints(const GroundControlPoints& ground_control_points,
     }
 }
 
-// Was GNSS::render() (core/src/gnss.cpp) -- legacy-GL, compiled once into
-// `core` and shared with the remaining GLUT apps, so it can't be touched;
+// Was GNSS::render() (legacy-GL, removed from `core`);
 // reimplemented here with rlgl's rl*() legacy-emulation API. GL_LINE_STRIP
 // has no rlBegin() equivalent (only RL_LINES/RL_TRIANGLES/RL_QUADS -- see
 // drawUncertaintyEllipse()'s comment for the same constraint elsewhere in
@@ -4889,9 +4880,8 @@ void renderTUM(const TUM& tum, const PointClouds& point_clouds_container)
     }
 }
 
-// Was ControlPoints::render() (core/src/control_points.cpp) -- legacy-GL,
-// compiled once into `core` and shared with the remaining GLUT apps, so it
-// can't be touched; reimplemented here. Two parts, like the original's
+// Was ControlPoints::render() (legacy-GL, removed from `core`);
+// reimplemented here. Two parts, like the original's
 // show_pc flag:
 //  - While editing (control_points.is_imgui), the bulk multi-scan
 //    scan_renderer.draw() call in display() is skipped entirely (see this
@@ -5138,7 +5128,7 @@ void renderLoopClosureLabels(PointClouds& point_clouds_container)
 }
 
 // Was GroundControlPoints::render()'s glRasterPos3f + glutBitmapString
-// calls (core/src/ground_control_points.cpp) -- same reasoning as
+// calls -- same reasoning as
 // renderLoopClosureLabels() (no matrix-anchored bitmap fonts under core
 // profile), projected to screen space and drawn with DrawText instead.
 // Must run after end3DMatrixStack(), like renderLoopClosureLabels().
@@ -5188,7 +5178,7 @@ void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_p
 }
 
 // Was ControlPoints::render()'s glRasterPos3f + glutBitmapString calls
-// (core/src/control_points.cpp) -- same reasoning as
+// -- same reasoning as
 // renderGroundControlPointsLabels() (no matrix-anchored bitmap fonts under
 // core profile, and name/"CP_i" sit only 0.1m apart in world space -- too
 // close to separate on screen at normal zoom -- so they share one anchor
@@ -5649,8 +5639,8 @@ void display()
                 app_state.camera.euler.rotationCenter.x, app_state.camera.euler.rotationCenter.y, app_state.camera.euler.rotationCenter.z);
             const float distanceMax = static_cast<float>(std::max({ session_dims.length, session_dims.width, session_dims.height, 1.0 }));
 
-            // Was PointClouds::render() (legacy-GL, in `core`, shared with
-            // GLUT apps) -- replaced with scan_renderer, which is kept in
+            // Was PointClouds::render() (legacy-GL, removed from
+            // `core`) -- replaced with scan_renderer, which is kept in
             // sync via rebuildAll()/syncPoses() at session-load/pose-change
             // sites and each frame (see main()/loadSession() below).
             const auto drawClouds = [&](PointPart part)
@@ -6356,48 +6346,8 @@ void display()
 
                 if (ImGui::BeginMenu("GNSS"))
                 {
-                    ImGui::MenuItem("Load with offset -> move to (0,0,0)", nullptr, &gnssWithOffset);
-
-                    if (ImGui::MenuItem("Load GNSS files and convert WGS84 to PUWG92"))
-                    {
-                        std::vector<std::string> input_file_names;
-                        input_file_names = mandeye::fd::OpenFileDialog("Load gnss files", mandeye::fd::Gnss_filter, true);
-
-                        if (input_file_names.size() > 0)
-                        {
-                            Eigen::Vector3d out_offset(0.0, 0.0, 0.0);
-                            if (!tls_registration.gnss.load_data_from_gnss_and_convert_to_92(input_file_names, out_offset, gnssWithOffset))
-                            {
-                                spdlog::error("Error loading GNSS files!");
-                            }
-                            else
-                            {
-                                session.point_clouds_container.offset_to_apply = out_offset;
-                            }
-                        }
-                    }
-
                     ImGui::MenuItem("Set WGS84 reference from 1st pose", nullptr, &tls_registration.gnss.setWGS84ReferenceFromFirstPose);
 
-                    ImGui::Text("Load & convert WGS84 to Cartesian by Mercator projection");
-
-                    if (ImGui::MenuItem("Load GNSS (deprecated)"))
-                    {
-                        std::vector<std::string> input_file_names;
-                        input_file_names = mandeye::fd::OpenFileDialog("Load gnss files", mandeye::fd::Gnss_filter, true);
-
-                        if (input_file_names.size() > 0)
-                        {
-                            if (!tls_registration.gnss.load_raw_data_from_gnss(input_file_names))
-                            {
-                                spdlog::error("Error loading GNSS files!");
-                            }
-                            if (!tls_registration.gnss.project_to_mercator_projection())
-                            {
-                                spdlog::error("Error converting WGS84 to Mercator projection!");
-                            }
-                        }
-                    }
                     if (ImGui::MenuItem("Load GNSS"))
                     {
                         std::vector<std::string> input_file_names;
@@ -6418,23 +6368,6 @@ void display()
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Load structured GNSS dataset and decode it into coordinates, using PROJ library");
 
-                    if (ImGui::MenuItem("Load NMEA (deprecated)"))
-                    {
-                        std::vector<std::string> input_file_names;
-                        input_file_names = mandeye::fd::OpenFileDialog("Load nmea files", mandeye::fd::Nmea_filter, true);
-
-                        if (input_file_names.size() > 0)
-                        {
-                            if (!tls_registration.gnss.load_raw_data_from_nmea(input_file_names))
-                                spdlog::error("Error loading NMEA files!");
-                        }
-                        if (!tls_registration.gnss.project_to_mercator_projection())
-                        {
-                            spdlog::error("Error converting WGS84 to Mercator projection!");
-                        }
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Load raw GNSS serial output and decode it into coordinates");
                     if (ImGui::MenuItem("Load NMEA"))
                     {
                         std::vector<std::string> input_file_names;
@@ -6497,21 +6430,6 @@ void display()
                         return std::tuple(pointcloud, intensity, timestamps);
                     };
 
-                    if (ImGui::MenuItem("Save metascan points in PUWG92(dep!)"))
-                    {
-                        const auto output_file_name = mandeye::fd::SaveFileDialog(out_fn.c_str(), mandeye::fd::LAS_LAZ_filter, ".laz");
-                        const auto [pointcloud, intensity, timestamps] = prepareVisibleData();
-
-                        const auto lat = tls_registration.gnss.WGS84ReferenceLatitude;
-                        const auto lon = tls_registration.gnss.WGS84ReferenceLongitude;
-                        const auto alt = tls_registration.gnss.gnss_poses[0].alt;
-
-                        double Xpuwg92 = 0.0;
-                        double Ypuwg92 = 0.0;
-                        wgs84_do_puwg92(lat, lon, &Xpuwg92, &Ypuwg92);
-                        Eigen::Vector3d offset(Ypuwg92, Xpuwg92, alt);
-                        exportLaz(output_file_name, pointcloud, intensity, timestamps, offset.x(), offset.y(), offset.z());
-                    }
                     ImGui::Separator();
                     for (const auto& geoid : geoids)
                     {

@@ -3,13 +3,6 @@
 #include <Core/gnss.h>
 #include <Core/nmea.h>
 
-#include <WGS84toCartesian/WGS84toCartesian.hpp>
-#include <wgs84_do_puwg92/wgs84_do_puwg92.h>
-
-#if WITH_GUI == 1
-#include <GL/freeglut.h>
-#endif
-
 #include <cstdlib>
 #include <laszip/laszip_api.h>
 #include <proj.h>
@@ -91,122 +84,6 @@ inline void split(std::string& str, char delim, std::vector<std::string>& out)
     }
 }
 
-bool GNSS::load_data_from_gnss_and_convert_to_92(
-    const std::vector<std::string>& input_file_names, Eigen::Vector3d& out_offset, bool localize)
-{
-    // 54651848940 5156.43798828125 2009.1610107421875 122.1999969482421875 1.25 8 35.799999237060546875 nan 14:51:42 1
-    // timestamp lat lon alt hdop satelites_tracked height age time fix_quality
-
-    out_offset.x() = 0;
-    out_offset.y() = 0;
-    out_offset.z() = 0;
-
-    gnss_poses.clear();
-
-    std::cout << "loading GNSS data from following files:" << std::endl;
-    for (const auto& fn : input_file_names)
-    {
-        std::cout << fn << std::endl;
-    }
-
-    for (const auto& fn : input_file_names)
-    {
-        std::ifstream infile(fn);
-        if (!infile.good())
-        {
-            std::cout << "problem with file: '" << fn << "'" << std::endl;
-            return false;
-        }
-        std::string s;
-
-        while (!infile.eof())
-        {
-            getline(infile, s);
-            std::vector<std::string> strs;
-            split(s, ' ', strs);
-
-            if (strs.size() >= 10)
-            {
-                GlobalPose gp;
-                std::istringstream(strs[0]) >> gp.timestamp;
-                std::istringstream(strs[1]) >> gp.lat;
-                std::istringstream(strs[2]) >> gp.lon;
-                std::istringstream(strs[3]) >> gp.alt;
-                std::istringstream(strs[4]) >> gp.hdop;
-                std::istringstream(strs[5]) >> gp.satelites_tracked;
-                std::istringstream(strs[6]) >> gp.height;
-                std::istringstream(strs[7]) >> gp.age;
-                std::istringstream(strs[8]) >> gp.time;
-                std::istringstream(strs[9]) >> gp.fix_quality;
-
-                double L = gp.lon;
-                double B = gp.lat;
-
-                wgs84_do_puwg92(B, L, &gp.enu_y, &gp.enu_x);
-                gp.enu_z = gp.alt;
-                if (Eigen::Vector3d(gp.enu_y, gp.enu_x, gp.alt).norm() > 0)
-                {
-                    gnss_poses.push_back(gp);
-                }
-            }
-        }
-
-        infile.close();
-    }
-
-    std::sort(
-        gnss_poses.begin(),
-        gnss_poses.end(),
-        [](GNSS::GlobalPose& a, GNSS::GlobalPose& b)
-        {
-            return (a.timestamp < b.timestamp);
-        });
-
-    auto firstGNSSIt = std::find_if(
-        gnss_poses.begin(),
-        gnss_poses.end(),
-        [](const GNSS::GlobalPose& gp)
-        {
-            return gp.enu_x != 0 && gp.enu_y != 0 && gp.enu_z != 0;
-        });
-    if (firstGNSSIt == gnss_poses.end())
-    {
-        std::cout << "no valid GNSS data" << std::endl;
-        return false;
-    }
-
-    auto firstGNSS = *firstGNSSIt;
-    std::cout << std::setprecision(20);
-
-    std::cout << std::setprecision(20);
-    std::cout << "firstGNSS: " << firstGNSS.lat << " " << firstGNSS.lon << " " << firstGNSS.alt << std::endl;
-    std::cout << "firstGNSS: " << firstGNSS.enu_x << " " << firstGNSS.enu_y << " " << firstGNSS.enu_z << std::endl;
-
-    WGS84ReferenceLatitude = firstGNSS.lat;
-    WGS84ReferenceLongitude = firstGNSS.lon;
-
-    out_offset.x() = firstGNSS.enu_x;
-    out_offset.y() = firstGNSS.enu_y;
-    out_offset.z() = firstGNSS.enu_z;
-
-    if (localize)
-    {
-        for (auto& pose : gnss_poses)
-        {
-            pose.enu_x = pose.enu_x - firstGNSS.enu_x;
-            pose.enu_y = pose.enu_y - firstGNSS.enu_y;
-            pose.enu_z = pose.enu_z - firstGNSS.enu_z;
-            // std::cout << "pose.x: " << pose.x << " pose.y: " << pose.y << " pose.alt: " << pose.alt << std::endl;
-        }
-    }
-
-    std::cout << std::setprecision(20);
-    std::cout << "firstGNSS: " << firstGNSS.lat << " " << firstGNSS.lon << " " << firstGNSS.alt << std::endl;
-    std::cout << "firstGNSS: " << firstGNSS.enu_x << " " << firstGNSS.enu_y << " " << firstGNSS.enu_z << std::endl;
-
-    return true;
-}
-
 bool GNSS::load_raw_data_from_gnss(const std::vector<std::string>& input_file_names)
 {
     gnss_poses.clear();
@@ -263,37 +140,6 @@ bool GNSS::load_raw_data_from_gnss(const std::vector<std::string>& input_file_na
         {
             return (a.timestamp < b.timestamp);
         });
-    return true;
-}
-
-bool GNSS::project_to_mercator_projection()
-{
-    std::array<double, 2> WGS84Reference{ 0, 0 };
-
-    if (gnss_poses.size() > 0)
-    {
-        if (setWGS84ReferenceFromFirstPose)
-        {
-            WGS84Reference[0] = gnss_poses[0].lat;
-            WGS84Reference[1] = gnss_poses[0].lon;
-            WGS84ReferenceLatitude = gnss_poses[0].lat;
-            WGS84ReferenceLongitude = gnss_poses[0].lon;
-        }
-        else
-        {
-            WGS84Reference[0] = WGS84ReferenceLatitude;
-            WGS84Reference[1] = WGS84ReferenceLongitude;
-        }
-    }
-    for (int i = 0; i < gnss_poses.size(); i++)
-    {
-        std::array<double, 2> WGS84Position{ gnss_poses[i].lat, gnss_poses[i].lon };
-        std::array<double, 2> result{ wgs84::toCartesian(WGS84Reference, WGS84Position) };
-        gnss_poses[i].enu_x = result[0];
-        gnss_poses[i].enu_y = result[1];
-        gnss_poses[i].enu_z = gnss_poses[i].alt;
-    }
-
     return true;
 }
 
@@ -735,61 +581,6 @@ double GNSS::getGeoidSeparation(double lat_deg, double lon_deg, const std::strin
 
     return -r.lpzt.z;
 }
-
-#if WITH_GUI == 1
-void GNSS::render(const PointClouds& point_clouds_container)
-{
-    glColor3f(1, 1, 1);
-    glBegin(GL_LINE_STRIP);
-    for (int i = 0; i < gnss_poses.size(); i++)
-    {
-        glVertex3f(
-            gnss_poses[i].enu_x - point_clouds_container.offset.x(),
-            gnss_poses[i].enu_y - point_clouds_container.offset.y(),
-            gnss_poses[i].enu_z - point_clouds_container.offset.z());
-    }
-    glEnd();
-
-    if (show_correspondences)
-    {
-        glColor3f(1, 0, 0);
-        glBegin(GL_LINES);
-        for (const auto& pc : point_clouds_container.point_clouds)
-        {
-            for (int i = 0; i < gnss_poses.size(); i++)
-            {
-                double time_stamp = gnss_poses[i].timestamp;
-
-                auto it = std::lower_bound(
-                    pc.local_trajectory.begin(),
-                    pc.local_trajectory.end(),
-                    time_stamp,
-                    [](const PointCloud::LocalTrajectoryNode& lhs, const double& time) -> bool
-                    {
-                        return lhs.timestamps.first < time;
-                    });
-
-                int index = it - pc.local_trajectory.begin();
-
-                if (index > 0 && index < pc.local_trajectory.size())
-                {
-                    if (fabs(time_stamp - pc.local_trajectory[index].timestamps.first) < 10e12)
-                    {
-                        auto m = pc.m_pose * pc.local_trajectory[index].m_pose;
-                        glVertex3f(m(0, 3), m(1, 3), m(2, 3));
-
-                        glVertex3f(
-                            gnss_poses[i].enu_x - point_clouds_container.offset.x(),
-                            gnss_poses[i].enu_y - point_clouds_container.offset.y(),
-                            gnss_poses[i].enu_z - point_clouds_container.offset.z());
-                    }
-                }
-            }
-        }
-        glEnd();
-    }
-}
-#endif
 
 bool GNSS::save_to_laz(const std::string& output_file_names, double offset_x, double offset_y, double offset_alt)
 {

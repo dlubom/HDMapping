@@ -42,7 +42,7 @@ set(CORE_MATH_SOURCES
 
 add_library(core_math STATIC ${CORE_MATH_SOURCES})
 target_compile_definitions(core_math PRIVATE WITH_GUI=0)
-target_link_libraries(core_math PRIVATE PROJ::proj spdlog::spdlog vqf Fusion wgs84_do_puwg92 plycpp WGS84toCartesian ${PLATFORM_MISCELLANEOUS_LIBS})
+target_link_libraries(core_math PRIVATE PROJ::proj spdlog::spdlog vqf Fusion plycpp ${PLATFORM_MISCELLANEOUS_LIBS})
 target_include_directories(core_math PRIVATE
     include
     ${EIGEN3_INCLUDE_DIR}
@@ -68,7 +68,7 @@ set(CORE_GUI_SOURCES
 # portable-file-dialogs), split out of CORE_GUI_SOURCES into its own minimal
 # target so non-core GUI consumers (the camera_lidar_* apps, via calib_core)
 # can reuse it without linking core_math/PROJ/vqf/Fusion/plycpp/
-# WGS84toCartesian/imgui/ImGuizmo/freeglut, none of which pfd_wrapper.cpp
+# imgui/ImGuizmo, none of which pfd_wrapper.cpp
 # actually needs.
 add_library(core_pfd STATIC src/pfd_wrapper.cpp)
 target_include_directories(core_pfd PUBLIC include)
@@ -103,7 +103,7 @@ function(add_core_target target_name with_gui)
     target_compile_definitions(${target_name} PRIVATE ${DEFINES})
     # core_e57 (PUBLIC) provides mandeye::e57io + pulls E57Format/Xerces-C onto
     # the final link line for consumers that call it.
-    target_link_libraries(${target_name} PRIVATE core_math ${PLATFORM_LASZIP_LIB} ${PLATFORM_MISCELLANEOUS_LIBS} PROJ::proj spdlog::spdlog vqf Fusion wgs84_do_puwg92 plycpp WGS84toCartesian PUBLIC core_e57)
+    target_link_libraries(${target_name} PRIVATE core_math ${PLATFORM_LASZIP_LIB} ${PLATFORM_MISCELLANEOUS_LIBS} PROJ::proj spdlog::spdlog vqf Fusion plycpp PUBLIC core_e57)
     target_include_directories(${target_name} PRIVATE
         include
         ${EIGEN3_INCLUDE_DIR}
@@ -118,9 +118,7 @@ function(add_core_target target_name with_gui)
     if(${with_gui})
         target_include_directories(${target_name} PRIVATE
             ${THIRDPARTY_DIRECTORY}/imgui
-            ${THIRDPARTY_DIRECTORY}/imgui/backends
             ${THIRDPARTY_DIRECTORY}/ImGuizmo
-            ${THIRDPARTY_DIRECTORY}/freeglut/include
             ${THIRDPARTY_DIRECTORY}/portable-file-dialogs-master
         )
     endif()
@@ -181,18 +179,7 @@ target_include_directories(core_raylib PRIVATE
 # linking core_raylib. This target only needs raylib itself (rlgl,
 # raymath, glad) -- rlImGui/Dear ImGui are used by the app's own panel
 # code, not by raylib_render.cpp, so they're linked by the app directly.
-#
-# FREEGLUT_LIBRARY is linked here (not by the consuming app) so that
-# CMake's link-order computation places it immediately alongside `core`:
-# core.a's own object files (manual_pose_graph_loop_closure.cpp.o,
-# observation_picking.cpp.o) reference glutBitmap*() symbols transitively
-# (same translation unit as the Gui()/data methods raylib consumers do
-# call, even though the ::Render() methods that use GLUT text are never
-# actually invoked at runtime here -- no glutInit/window exists). Linking
-# it as a separate PRIVATE entry on the final executable instead let
-# CMake's static-library dependency reordering sort libglut.so before
-# libcore.a, leaving those symbols unresolved.
-target_link_libraries(core_raylib PUBLIC core raylib ${FREEGLUT_LIBRARY})
+target_link_libraries(core_raylib PUBLIC core raylib)
 # ============================================================================
 # core_raylib_utils -- raylib replacement for the camera/input/immediate-mode
 # parts of core/src/utils.cpp (<Core/raylib_utils.hpp>: same names as
