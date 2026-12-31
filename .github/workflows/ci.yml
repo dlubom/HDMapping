@@ -1,4 +1,4 @@
-name: clang-tidy coverage probe
+name: Compare clang-tidy coverage on the fork
 
 on: workflow_dispatch
 
@@ -25,31 +25,34 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DHD_CPU_OPTIMIZATION=GENERIC \
             -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DBUILD_TESTING=ON
+      - name: Record gate inputs
+        shell: bash
+        run: |
+          clang-tidy --version
+          git hash-object .clang-tidy
+          clang-tidy --config-file=.clang-tidy --list-checks | tee build/enabled.txt
+          grep -c '    bugprone-' build/enabled.txt
+          sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
+          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort > build/commands.txt
+          uniq build/commands.txt > build/files.txt
+          wc -l build/files.txt build/commands.txt
+          cat > build/baseline.yml <<'EOF'
+          Checks: '-*,bugprone-unchecked-string-to-number-conversion'
+          WarningsAsErrors: '*'
+          EOF
       - name: Check project sources and headers
         shell: bash
         run: |
           clang-tidy --verify-config --config-file=.clang-tidy
           sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
-          clang-tidy --version
-          clang-tidy --list-checks --config-file=.clang-tidy
-          count_sources() {
-            jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort > "$1.commands"
-            uniq "$1.commands" > "$1.files"
-            wc -l "$1.commands" "$1.files"
-          }
-          export LC_ALL=C
-          count_sources default
-          cmake -B build -DBUILD_WITH_UTILITY_APPLICATION=ON > /dev/null
-          count_sources utilities
-          cmake -B build -DBUILD_WITH_CLI_TOOLS=ON > /dev/null
-          count_sources all
-          comm -13 default.files all.files
-          set +e
-          time xargs -a all.files -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources" > analysis.log 2>&1
-          status=$?
-          set -e
-          grep -E 'error:|warning:|PLEASE submit|terminated|Error while processing' analysis.log | sed "s|$GITHUB_WORKSPACE/||g" | sort -u > diagnostics.txt || true
-          wc -l diagnostics.txt
-          grep -oE '\[(bugprone|misc|performance|clang-diagnostic|concurrency)-[^,]+' diagnostics.txt | sort | uniq -c | sort -nr || true
-          grep -vE 'bugprone-(easily-swappable-parameters|narrowing-conversions|implicit-widening-of-multiplication-result|reserved-identifier|unchecked-optional-access|signed-char-misuse|exception-escape|switch-missing-default-case)' diagnostics.txt | cut -c1-350 || true
-          exit "$status"
+          # clang-tidy processes all compilation commands for each source.
+          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u |
+            xargs -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources"
+      - name: Compare with the original conversion check
+        shell: bash
+        run: |
+          clang-tidy --verify-config --config-file=build/baseline.yml
+          sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
+          # clang-tidy processes all compilation commands for each source.
+          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u |
+            xargs -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=build/baseline.yml --header-filter="$sources"
