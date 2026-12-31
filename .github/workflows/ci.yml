@@ -37,10 +37,11 @@ jobs:
             uniq "$1.commands" > "$1.files"
             wc -l "$1.commands" "$1.files"
           }
+          export LC_ALL=C
           count_sources default
           cmake -B build -DBUILD_WITH_UTILITY_APPLICATION=ON > /dev/null
           count_sources utilities
-          cmake -B build -DBUILD_WITH_CLI_TOOLS=ON -DBUILD_WITH_HD_MAPPER_APPLICATION=ON > /dev/null
+          cmake -B build -DBUILD_WITH_CLI_TOOLS=ON > /dev/null
           count_sources all
           comm -13 default.files all.files
           set +e
