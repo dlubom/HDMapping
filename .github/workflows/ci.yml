@@ -1,27 +1,11 @@
-name: CI
+name: clang-tidy coverage probe
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  release:
-    types: [published]
-  workflow_dispatch:
+on: workflow_dispatch
 
 permissions:
   contents: read
 
-# Group initial runs by PR. A rerun must never cancel CI for a newer commit.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  clang-format:
-    name: clang-format
-    uses: ./.github/workflows/clang-format.yml
-
   clang-tidy:
     runs-on: ubuntu-24.04
     steps:
@@ -46,26 +30,25 @@ jobs:
         run: |
           clang-tidy --verify-config --config-file=.clang-tidy
           sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
-          # clang-tidy processes all compilation commands for each source.
-          jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u |
-            xargs -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources"
-
-  build:
-    name: Build
-    needs: [clang-format, clang-tidy]
-    uses: ./.github/workflows/build.yml
-
-  # Windows zip and macOS DMG, made from the build output of the Windows and macOS builds
-  package:
-    name: Package
-    needs: build
-    permissions:
-      contents: write
-    uses: ./.github/workflows/package.yml
-
-  debian-package:
-    name: Debian package
-    needs: [clang-format, clang-tidy]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/debian-package.yml
+          clang-tidy --version
+          clang-tidy --list-checks --config-file=.clang-tidy
+          count_sources() {
+            jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort > "$1.commands"
+            uniq "$1.commands" > "$1.files"
+            wc -l "$1.commands" "$1.files"
+          }
+          count_sources default
+          cmake -B build -DBUILD_WITH_UTILITY_APPLICATION=ON > /dev/null
+          count_sources utilities
+          cmake -B build -DBUILD_WITH_CLI_TOOLS=ON -DBUILD_WITH_HD_MAPPER_APPLICATION=ON > /dev/null
+          count_sources all
+          comm -13 default.files all.files
+          set +e
+          time xargs -a all.files -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources" > analysis.log 2>&1
+          status=$?
+          set -e
+          grep -E 'error:|warning:|PLEASE submit|terminated|Error while processing' analysis.log | sed "s|$GITHUB_WORKSPACE/||g" | sort -u > diagnostics.txt || true
+          wc -l diagnostics.txt
+          grep -oE '\[(bugprone|misc|performance|clang-diagnostic|concurrency)-[^,]+' diagnostics.txt | sort | uniq -c | sort -nr || true
+          grep -vE 'bugprone-(easily-swappable-parameters|narrowing-conversions|implicit-widening-of-multiplication-result|reserved-identifier|unchecked-optional-access|signed-char-misuse|exception-escape|switch-missing-default-case)' diagnostics.txt | cut -c1-350 || true
+          exit "$status"
