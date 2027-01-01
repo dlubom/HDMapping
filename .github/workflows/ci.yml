@@ -46,6 +46,9 @@ jobs:
         run: |
           clang-tidy --verify-config --config-file=.clang-tidy
           sources="^$GITHUB_WORKSPACE/(apps|calib_core|core|raylib_widgets|recording_sources|rosbags|shared)/"
+          # Enforce integer loop counters in the Step 2 scale board exporter.
+          clang-tidy -p build --quiet --config-file=.clang-tidy --checks='-*,bugprone-float-loop-counter' \
+            --header-filter='^$' apps/multi_view_tls_registration/multi_view_tls_registration.cpp
           # clang-tidy processes all compilation commands for each source.
           jq -r '.[].file' build/compile_commands.json | grep -E "$sources" | sort -u |
             xargs -d '\n' -P 4 -n 1 clang-tidy -p build --quiet --config-file=.clang-tidy --header-filter="$sources"
