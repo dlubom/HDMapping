@@ -773,7 +773,7 @@ inline void gpusolvecubic(double* c)
          */
 
         tmp = 2 * sqrt(-Q);
-        t = acos(R / sqrt(-Q * Q * Q)) / 3;
+        t = acos(std::clamp(R / sqrt(-Q * Q * Q), -1.0, 1.0)) / 3;
         cost = tmp * cos(t);
         sint = tmp * sin(t);
 
