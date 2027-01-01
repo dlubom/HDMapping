@@ -329,10 +329,6 @@ bool save_trajectories(
 
 void save_scale_board_to_laz(const Session& session, std::string output_file_name, float dec, float side_len)
 {
-    std::vector<Eigen::Vector3d> pointcloud;
-    std::vector<unsigned short> intensity;
-    std::vector<double> timestamps;
-
     double min_x = 1000000000.0;
     double max_x = -1000000000.0;
     double min_y = 1000000000.0;
@@ -421,13 +417,27 @@ void save_scale_board_to_laz(const Session& session, std::string output_file_nam
         return;
     }
 
+    const auto reportError = [&]()
+    {
+        std::cout << "problem with saving file: " << output_file_name << std::endl;
+    };
+    const auto& offset = session.point_clouds_container.offset;
+    LazWriter writer;
+    if (!writer.open(output_file_name, offset.x(), offset.y(), offset.z()))
+        return reportError();
+
+    const auto writePoint = [&](int64_t x, int64_t y)
+    {
+        const Eigen::Vector3d point(static_cast<double>(x) / units, static_cast<double>(y) / units, z);
+        return writer.writePoint(point, 0, 0.0, offset.x(), offset.y(), offset.z());
+    };
+
     for (int64_t x = x0; x <= x1; x += line_step)
     {
         for (int64_t y = y0; y <= y1; y += point_step)
         {
-            pointcloud.emplace_back(static_cast<double>(x) / units, static_cast<double>(y) / units, z);
-            intensity.push_back(0);
-            timestamps.push_back(0.0);
+            if (!writePoint(x, y))
+                return reportError();
         }
     }
 
@@ -435,23 +445,13 @@ void save_scale_board_to_laz(const Session& session, std::string output_file_nam
     {
         for (int64_t x = x0; x <= x1; x += point_step)
         {
-            pointcloud.emplace_back(static_cast<double>(x) / units, static_cast<double>(y) / units, z);
-            intensity.push_back(0);
-            timestamps.push_back(0.0);
+            if (!writePoint(x, y))
+                return reportError();
         }
     }
 
-    if (!exportLaz(
-            output_file_name,
-            pointcloud,
-            intensity,
-            timestamps,
-            session.point_clouds_container.offset.x(),
-            session.point_clouds_container.offset.y(),
-            session.point_clouds_container.offset.z()))
-    {
-        std::cout << "problem with saving file: " << output_file_name << std::endl;
-    }
+    if (!writer.close())
+        reportError();
 }
 
 std::vector<std::string> get_matching_files(const std::string& directory, const std::string& pattern)
