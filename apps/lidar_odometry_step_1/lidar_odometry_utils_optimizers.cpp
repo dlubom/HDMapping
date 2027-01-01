@@ -777,8 +777,6 @@ void optimize_lidar_odometry(
     const bool& ablation_study_use_threshold_outer_rgd,
     const double& convergence_result,
     const double& convergence_delta_threshold_outer_rgd,
-    const std::vector<double>& table_buckets_nv_indoor,
-    const std::vector<double>& table_buckets_nv_outdoor,
     LidarOdometryHessianChunks& hessian_chunks)
 {
     HDMAP_ZONE_SCOPE("optimize_lidar_odometry");
@@ -822,24 +820,6 @@ void optimize_lidar_odometry(
     sums.resize(num_chunks * num_poses);
     pose_sums.resize(num_poses);
     HDMAP_ZONE_END(hessian_alloc);
-
-    // table_buckets_nv.resize(256 * 256 * 256, 0.0);
-
-    /*for(int i = 0; i < buckets_indoor.size(); i++)
-    {
-        const auto& bucket = buckets_indoor[i];
-        //const int idx = static_cast<int>(bucket.x) + static_cast<int>(bucket.y) * 256 + static_cast<int>(bucket.z) * 256 * 256;
-
-        double x = bucket.normal_vector.x();
-        double y = bucket.normal_vector.y();
-        double z = bucket.normal_vector.z();
-
-        if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
-        {
-            int index_bucket_indoor = (x + 1.0) * 0.5 * 256.0 + (y + 1.0) * 0.5 * 256.0 * 256.0 + (z + 1.0) * 0.5 * 256.0 * 256.0 * 256.0;
-            table_buckets_nv[index_bucket_indoor] += 1.0;
-        }
-    }*/
 
     // Each chunk processes a fixed range of points and accumulates into its own
     // per-pose matrices. Fixed chunk boundaries guarantee identical accumulation
@@ -897,9 +877,12 @@ void optimize_lidar_odometry(
             };
 
             if (add_indoor)
-                add(*buckets.indoor, ablation_study_use_norm ? point.norm() : 1.0, table_buckets_nv_indoor, buckets.nv_bin_indoor);
+                add(*buckets.indoor,
+                    ablation_study_use_norm ? point.norm() : 1.0,
+                    hessian_chunks.table_buckets_nv_indoor,
+                    buckets.nv_bin_indoor);
             if (add_outdoor) // no norm weighting
-                add(*buckets.outdoor, 1.0, table_buckets_nv_outdoor, buckets.nv_bin_outdoor);
+                add(*buckets.outdoor, 1.0, hessian_chunks.table_buckets_nv_outdoor, buckets.nv_bin_outdoor);
         }
     };
 
@@ -1645,6 +1628,34 @@ bool process_worker_step_2(
     return true;
 }
 
+//! The LiDAR constraints of a node as its last optimize_lidar_odometry() call used them.
+static LidarHessian lidar_hessian_of_node(
+    const std::vector<Point3Di>& intermediate_points,
+    const std::vector<PointBuckets>& point_buckets,
+    const LidarOdometryHessianChunks& hessian_chunks,
+    const bool use_view_point_and_normal_vectors,
+    const size_t node)
+{
+    LidarHessian result;
+    result.node = node;
+    result.hessian = sum_lidar_hessian(hessian_chunks.pose_sums, hessian_chunks.sums_trajectory);
+
+    for (size_t i = 0; i < point_buckets.size(); ++i)
+    {
+        const Eigen::Vector3d sensor = hessian_chunks.sums_trajectory[intermediate_points[i].index_pose].translation();
+        const auto add = [&](const NDT::Bucket* bucket)
+        {
+            // the same selection as in add_bucket_contribution()
+            if (is_usable_target(bucket) && !(use_view_point_and_normal_vectors && bucket->normal_vector.dot(sensor - bucket->mean) < 0))
+                result.add_normal(bucket->normal_vector);
+        };
+        add(point_buckets[i].indoor);
+        if (hessian_chunks.sums_use_outdoor)
+            add(point_buckets[i].outdoor);
+    }
+    return result;
+}
+
 bool process_worker_step_lidar_odometry_core(
     WorkerData& worker_data,
     const WorkerData& prev_worker_data,
@@ -1671,35 +1682,11 @@ bool process_worker_step_lidar_odometry_core(
 
     HDMAP_ZONE_SCOPE("process_worker_step_lidar_odometry_core");
 
-    std::vector<double> table_buckets_nv_indoor;
-    table_buckets_nv_indoor.resize(101 * 101 * 101, 0.0);
-
-    std::vector<double> table_buckets_nv_outdoor;
-    table_buckets_nv_outdoor.resize(101 * 101 * 101, 0.0);
-
-    /*for (int i = 0; i < intermediate_points.size(); i++)
-    {
-        const int pose = intermediate_points[i].index_pose;
-
-        const Eigen::Vector3d point_global = worker_data.intermediate_trajectory[pose] * intermediate_points[i].point;
-        const auto indoor_key = get_rgd_index_3d(point_global, {params.in_out_params_indoor.resolution_X,
-    params.in_out_params_indoor.resolution_Y, params.in_out_params_indoor.resolution_Z}); const auto indoor_it =
-    params.buckets_indoor.find(indoor_key);
-
-        if (indoor_it != params.buckets_indoor.end())
-        {
-            double x = indoor_it->second.normal_vector.x();
-            double y = indoor_it->second.normal_vector.y();
-            double z = indoor_it->second.normal_vector.z();
-
-            if (fabs(x) < 1.0 && fabs(y) < 1.0 && fabs(z) < 1.0)
-            {
-                int index_bucket_indoor =
-                    (x + 1.0) * 0.5 * 256.0 + (y + 1.0) * 0.5 * 256.0 * 256.0 + (z + 1.0) * 0.5 * 256.0 * 256.0 * 256.0;
-                table_buckets_nv[index_bucket_indoor] += 1.0;
-            }
-        }
-    }*/
+    // all zero here: new, or cleared at the end of the previous node
+    std::vector<double>& table_buckets_nv_indoor = hessian_chunks.table_buckets_nv_indoor;
+    std::vector<double>& table_buckets_nv_outdoor = hessian_chunks.table_buckets_nv_outdoor;
+    table_buckets_nv_indoor.resize(NORMAL_VECTOR_BUCKET_COUNT, 0.0);
+    table_buckets_nv_outdoor.resize(NORMAL_VECTOR_BUCKET_COUNT, 0.0);
 
     constexpr double min_range_squared = 0.1 * 0.1; // 0.01
     constexpr double outdoor_range_squared = 5.0 * 5.0; // 25.0
@@ -1823,7 +1810,7 @@ bool process_worker_step_lidar_odometry_core(
 
         if (!params.ablation_study_use_anisotropic_weighting)
             return;
-        // the tables start at zero (this chunk's): the first lookup's changes (-1 -> bin) build them
+        // the tables start at zero for each node: the first lookup's changes (-1 -> bin) build them
         for (size_t c = 0; c < num_lookup_chunks; ++c)
         {
             for (const auto& [old_bin, new_bin] : nv_changes_indoor[c])
@@ -1881,8 +1868,6 @@ bool process_worker_step_lidar_odometry_core(
             params.ablation_study_use_threshold_outer_rgd,
             delta,
             params.convergence_delta_threshold_outer_rgd,
-            table_buckets_nv_indoor,
-            table_buckets_nv_outdoor,
             hessian_chunks);
         if (delta < params.convergence_delta_threshold)
         {
@@ -1906,10 +1891,27 @@ bool process_worker_step_lidar_odometry_core(
         }
     }
 
+    if (params.publish_lidar_hessian && params.nr_iter > 0)
+        params.publish_lidar_hessian(lidar_hessian_of_node(
+            intermediate_points,
+            point_buckets,
+            hessian_chunks,
+            params.ablation_study_use_view_point_and_normal_vectors,
+            static_cast<size_t>(i)));
+
     for (const LookupStats& s : chunk_lookup_stats)
     {
         lookup_stats.indoor_lookups += s.indoor_lookups;
         lookup_stats.outdoor_lookups += s.outdoor_lookups;
+    }
+
+    // Zero the tables for the next node: only the current bins of the points can be nonzero.
+    for (const PointBuckets& pb : point_buckets)
+    {
+        if (pb.nv_bin_indoor >= 0)
+            table_buckets_nv_indoor[pb.nv_bin_indoor] = 0.0;
+        if (pb.nv_bin_outdoor >= 0)
+            table_buckets_nv_outdoor[pb.nv_bin_outdoor] = 0.0;
     }
 
     return true;
@@ -2179,7 +2181,16 @@ static bool compute_step_2_impl(
             // a merged stretch at rest keeps its pose: no prediction and no optimization
             const bool optimize = !worker_data[i].stationary;
             if (!optimize)
+            {
                 spdlog::info("node {} / {} is at rest: pose kept", i + 1, worker_data.size());
+                if (params.publish_lidar_hessian)
+                {
+                    LidarHessian at_rest;
+                    at_rest.node = static_cast<size_t>(i);
+                    at_rest.at_rest = true;
+                    params.publish_lidar_hessian(at_rest);
+                }
+            }
             double elapsed_seconds_process_worker_step_1 = 0.0;
             double elapsed_seconds_process_worker_step_2 = 0.0;
             double elapsed_seconds_process_worker_step_lidar_odometry_core = 0.0;

@@ -108,6 +108,24 @@ bool show_initial_points = true;
 bool show_trajectory = true;
 bool show_trajectory_as_axes = false;
 bool show_prediction_vectors = false;
+bool show_hessian_ellipsoids = true; // all of the ones below
+struct HessianEllipsoid
+{
+    const char* name;
+    const char* hint;
+    ImVec4 color;
+    bool show = true;
+};
+HessianEllipsoid translation_ellipsoid{ "Translation",
+                                        "Long along an axis: LiDAR holds the position weakly along it, e.g. along a corridor.",
+                                        ImVec4(1.0f, 0.6f, 0.1f, 1.0f) };
+HessianEllipsoid rotation_ellipsoid{ "Rotation",
+                                     "Long along an axis: LiDAR holds the orientation weakly when turning about it (z: heading).",
+                                     ImVec4(0.9f, 0.3f, 0.9f, 1.0f) };
+HessianEllipsoid normals_ellipsoid{ "Normals",
+                                    "Long along an axis: few matched surfaces face it. Describes the scene, not the optimizer.",
+                                    ImVec4(0.2f, 0.8f, 1.0f, 1.0f) };
+float hessian_ellipsoid_size = 0.3f; // [m], radius in the best constrained direction
 bool intermediate_trajectory_prediction_axes = false;
 bool show_covs_indoor = false;
 bool show_covs_outdoor = false;
@@ -145,6 +163,7 @@ bool trajectory_points_dirty = true; // GUI-thread edits; worker changes are ide
 std::mutex trajectory_preview_mutex;
 std::shared_ptr<const std::vector<WorkerData>> trajectory_preview;
 std::optional<Vector3> processing_head; // protected by trajectory_preview_mutex
+std::optional<LidarHessian> lidar_hessian; // protected by trajectory_preview_mutex
 step1_render::TrajectoryFollow trajectory_follow;
 
 void publish_processing_head(const Eigen::Vector3d& position)
@@ -154,6 +173,12 @@ void publish_processing_head(const Eigen::Vector3d& position)
         return;
     std::scoped_lock lock(trajectory_preview_mutex);
     processing_head = Vector3{ p.x(), p.y(), p.z() };
+}
+
+void publish_lidar_hessian(const LidarHessian& hessian)
+{
+    std::scoped_lock lock(trajectory_preview_mutex);
+    lidar_hessian = hessian;
 }
 
 void publish_trajectory_preview(const std::vector<WorkerData>& source, bool force)
@@ -1895,6 +1920,184 @@ static void recording_span_gui()
         ImGui::SetTooltip("Last minus first loaded raw IMU timestamp, including gaps. Separate from processing time.");
 }
 
+//! Balance of a matrix: red when a direction is not constrained, green when all are constrained equally. Below it, the
+//! three eigenvalues in x, y, z order, each as a bar relative to the largest one.
+static void balance_bars(const char* label, const Eigen::Matrix3d& information)
+{
+    constexpr float width = 400.0f;
+    const DirectionalBalance result = directional_balance(information);
+    const auto bar = [](float value, float bar_width, const char* text)
+    {
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(ImColor::HSV(value / 3.0f, 0.8f, 0.7f)));
+        ImGui::ProgressBar(value, ImVec2(bar_width, 0.0f), text);
+        ImGui::PopStyleColor();
+    };
+
+    char text[64];
+    const float balance = static_cast<float>(result.balance);
+    std::snprintf(text, sizeof(text), "%s %.3f", label, balance);
+    bar(balance, width, text);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "3 * smallest eigenvalue / trace\n"
+            "0: a direction is not constrained, 1: all directions are constrained equally");
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const double largest = result.eigenvalues.maxCoeff();
+    for (int k = 0; k < 3; ++k)
+    {
+        if (k > 0)
+            ImGui::SameLine();
+        const double eigenvalue = result.eigenvalues[k];
+        std::snprintf(text, sizeof(text), "%c %.3e", "xyz"[k], eigenvalue);
+        bar(largest > 0.0 ? static_cast<float>(std::clamp(eigenvalue / largest, 0.0, 1.0)) : 0.0f, (width - 2.0f * spacing) / 3.0f, text);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Eigenvalue whose direction is closest to %c; the bar is relative to the largest\nIts direction (map axes): %.2f, %.2f, "
+                "%.2f",
+                "xyz"[k],
+                result.directions(0, k),
+                result.directions(1, k),
+                result.directions(2, k));
+    }
+}
+
+//! Table of a matrix. colors holds the entries scaled to [-1, 1]: red is positive, blue negative, no colour is zero.
+static void matrix_table(
+    const char* id, const Eigen::MatrixXd& matrix, const Eigen::MatrixXd& colors, const std::vector<const char*>& names, const char* format)
+{
+    const int size = static_cast<int>(matrix.rows());
+    if (!ImGui::BeginTable(id, size + 1, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX))
+        return;
+    const float width = ImGui::CalcTextSize("-0.0e+00").x;
+    ImGui::TableSetupColumn("");
+    for (int col = 0; col < size; ++col)
+        ImGui::TableSetupColumn(names[col], ImGuiTableColumnFlags_WidthFixed, width);
+    ImGui::TableHeadersRow();
+    for (int row = 0; row < size; ++row)
+    {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(names[row]);
+        for (int col = 0; col < size; ++col)
+        {
+            ImGui::TableNextColumn();
+            const float value = static_cast<float>(colors(row, col));
+            const float alpha = 0.75f * std::min(std::abs(value), 1.0f);
+            const ImVec4 color = value > 0.0f ? ImVec4(0.85f, 0.2f, 0.15f, alpha) : ImVec4(0.15f, 0.4f, 0.9f, alpha);
+            ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(color));
+            ImGui::Text(format, matrix(row, col));
+        }
+    }
+    ImGui::EndTable();
+}
+
+//! Ellipsoid with radii proportional to 1 / eigenvalue: long in the directions that the LiDAR points constrain weakly.
+static void draw_hessian_ellipsoid(const HessianEllipsoid& ellipsoid, const Eigen::Matrix3d& information, const Vector3& center)
+{
+    if (!ellipsoid.show)
+        return;
+    const DirectionalBalance balance = directional_balance(information);
+    const Eigen::Vector3d radii = inverse_eigenvalue_radii(balance, hessian_ellipsoid_size);
+    if (radii.isZero())
+        return;
+    Eigen::Affine3d transform = Eigen::Affine3d::Identity();
+    transform.linear() = balance.directions * radii.asDiagonal();
+    transform.translation() = Eigen::Vector3d(center.x, center.y, center.z);
+    draw_ellipse(transform, Eigen::Vector3f(ellipsoid.color.x, ellipsoid.color.y, ellipsoid.color.z));
+}
+
+static void hessian_ellipsoids_gui()
+{
+    ImGui::Checkbox("Show Hessian ellipsoids", &show_hessian_ellipsoids);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Longer = weaker LiDAR constraint in that direction. Round = all directions are held equally.\n"
+            "\n"
+            "Radius ~ 1 / eigenvalue: 5 times longer means a 5 times smaller eigenvalue.\n"
+            "Each ellipsoid is scaled to its own strongest direction, so compare shapes, not sizes.\n"
+            "The length is limited to 20 times the strongest direction.\n"
+            "\n"
+            "The motion model is not included: a long ellipsoid is not an error, but LIO relies more on\n"
+            "the motion prediction there. If it stays long over many nodes, check the trajectory for drift.");
+    if (!show_hessian_ellipsoids)
+        return;
+    ImGui::Indent();
+    for (HessianEllipsoid* ellipsoid : { &translation_ellipsoid, &rotation_ellipsoid, &normals_ellipsoid })
+    {
+        if (ellipsoid != &translation_ellipsoid)
+            ImGui::SameLine();
+        ImGui::PushID(ellipsoid);
+        ImGui::Checkbox("##show", &ellipsoid->show);
+        ImGui::SameLine();
+        ImGui::TextColored(ellipsoid->color, "%s", ellipsoid->name);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", ellipsoid->hint);
+        ImGui::PopID();
+    }
+    ImGui::TextDisabled("Longer = weaker LiDAR constraint in that direction");
+    ImGui::SliderFloat("Ellipsoid size", &hessian_ellipsoid_size, 0.05f, 2.0f, "%.2f m");
+    ImGui::Unindent();
+}
+
+//! What the LiDAR points of the last processed node constrain: bars and matrices.
+static void lidar_hessian_gui()
+{
+    if (!ImGui::CollapsingHeader("LiDAR Hessian", ImGuiTreeNodeFlags_DefaultOpen))
+        return;
+    const auto latest = []
+    {
+        std::scoped_lock lock(trajectory_preview_mutex);
+        return lidar_hessian;
+    }();
+    if (!latest)
+    {
+        ImGui::TextDisabled("Awaiting the first node");
+        return;
+    }
+    if (latest->at_rest)
+    {
+        ImGui::TextDisabled("Node %zu is at rest: not optimized", latest->node + 1);
+        return;
+    }
+
+    ImGui::Text("Node %zu, LiDAR only (without motion model)", latest->node + 1);
+    balance_bars("Translation", latest->hessian.topLeftCorner<3, 3>());
+    balance_bars("Rotation", latest->hessian.bottomRightCorner<3, 3>());
+    const Eigen::Matrix3d mean_normals = latest->normals / static_cast<double>(std::max<size_t>(latest->num_normals, 1));
+    balance_bars("Normals", mean_normals);
+
+    if (ImGui::TreeNodeEx("Interpretation", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f);
+        for (const LidarHessianNote& note : interpret_lidar_hessian(*latest))
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, note.warning ? ImVec4(1.0f, 0.6f, 0.2f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+            ImGui::TextUnformatted(note.text.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::TextDisabled("Rules of thumb, not calibrated limits.");
+        ImGui::PopTextWrapPos();
+        ImGui::TreePop();
+    }
+
+    if (ImGui::TreeNodeEx("Hessian", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        matrix_table(
+            "hessian", latest->hessian, scale_hessian_for_colors(latest->hessian), { "x", "y", "z", "rot x", "rot y", "rot z" }, "%.1e");
+        ImGui::TextDisabled("Map axes [m, rad]. Red: positive, blue: negative.");
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNodeEx("Normals", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        matrix_table("normals", mean_normals, mean_normals, { "x", "y", "z" }, "%.3f");
+        ImGui::TextDisabled("Mean of n * n^T over %zu matched normals, unweighted", latest->num_normals);
+        ImGui::TreePop();
+    }
+}
+
 void progress_window()
 {
     ImGui::Begin("Progress", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
@@ -1950,6 +2153,7 @@ void progress_window()
     ImGui::ProgressBar(progress, ImVec2(-1.0f, 0.0f), progressText);
     ImGui::Text("%s", timeInfo);
     resources_gui();
+    lidar_hessian_gui();
 
     ImGui::SliderFloat("Resume after inactivity", &trajectory_follow.idleSeconds, 1.f, 30.f, "%.0f s");
     if (!loComputing)
@@ -2004,6 +2208,7 @@ void progress_window()
     ImGui::Checkbox("Show trajectory", &show_trajectory);
     ImGui::Checkbox("Show trajectory as axes", &show_trajectory_as_axes);
     ImGui::Checkbox("Show prediction vectors", &show_prediction_vectors);
+    hessian_ellipsoids_gui();
     ImGui::Checkbox("Show intermediate trajectory prediction axes", &intermediate_trajectory_prediction_axes);
     ImGui::Checkbox("Show without filtered buckets", &show_without_filtered_buckets);
     ImGui::Checkbox("Show normal vectors indoor", &show_normal_vectors_indoor);
@@ -2105,6 +2310,7 @@ static void launchPipeline(const std::string& folder, bool compute, bool save)
     {
         std::scoped_lock lock(trajectory_preview_mutex);
         processing_head.reset();
+        lidar_hessian.reset();
     }
     loQuitting = false;
     if (!folder.empty())
@@ -2427,10 +2633,10 @@ void display()
         }
     }
     const bool trajectory_running = loRunning.load();
-    const auto [preview, head] = [] // retain an immutable snapshot for this whole frame
+    const auto [preview, head, node_hessian] = [] // retain an immutable snapshot for this whole frame
     {
         std::scoped_lock lock(trajectory_preview_mutex);
-        return std::make_pair(trajectory_preview, processing_head);
+        return std::make_tuple(trajectory_preview, processing_head, lidar_hessian);
     }();
     static const std::vector<WorkerData> empty_preview;
     const auto& display_workers = !trajectory_running ? worker_data : preview ? *preview : empty_preview;
@@ -2541,6 +2747,13 @@ void display()
             rlVertex3f(head->x, head->y, head->z + 1);
         }
         rlEnd();
+    }
+
+    if (show_hessian_ellipsoids && head && node_hessian)
+    {
+        draw_hessian_ellipsoid(translation_ellipsoid, node_hessian->hessian.topLeftCorner<3, 3>(), *head);
+        draw_hessian_ellipsoid(rotation_ellipsoid, node_hessian->hessian.bottomRightCorner<3, 3>(), *head);
+        draw_hessian_ellipsoid(normals_ellipsoid, node_hessian->normals, *head);
     }
 
     const unsigned indoor_flags =
@@ -2983,6 +3196,7 @@ void display()
                 ImGui::MenuItem("Show trajectory", nullptr, &show_trajectory);
                 ImGui::MenuItem("Show trajectory as axes", nullptr, &show_trajectory_as_axes);
                 ImGui::MenuItem("Show prediction vectors", nullptr, &show_prediction_vectors);
+                ImGui::MenuItem("Show Hessian ellipsoids", nullptr, &show_hessian_ellipsoids);
                 ImGui::MenuItem("Show intermediate trajectory prediction axes", nullptr, &intermediate_trajectory_prediction_axes);
 
                 ImGui::MenuItem("Show compass/ruler", "key C", &compass_ruler);
@@ -3325,6 +3539,7 @@ int main(int argc, char* argv[])
 
             params.publish_trajectory = publish_trajectory_preview;
             params.publish_processing_head = publish_processing_head;
+            params.publish_lidar_hessian = publish_lidar_hessian;
             [[maybe_unused]] ProcessingActivity activity;
             initGL(&argc, argv, winTitle, display, mouse);
             trajectory_renderer.init();
