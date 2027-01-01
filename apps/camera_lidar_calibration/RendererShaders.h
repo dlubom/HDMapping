@@ -93,7 +93,8 @@ in float fragIntensity;
 in vec2 fragUV;
 in float fragCamDepth;
 uniform int colorMode;      // 0 = distance, 1 = intensity, 2 = height, 3 = camera RGB
-uniform vec2 heightRange;   // min/max of raylib Y (lidar Z)
+uniform vec2 heightRange;   // min/max of dot(position, heightAxis)
+uniform vec3 heightAxis;    // "up" in raylib world: raylib Y (lidar Z), or gravity when levelled
 uniform float maxDist;
 uniform float opacity;
 uniform sampler2D imageTex;
@@ -114,7 +115,7 @@ void main() {
     if (colorMode == 1)
         t = fragIntensity;
     else if (colorMode == 2)
-        t = (fragPos.y - heightRange.x) / max(heightRange.y - heightRange.x, 1e-6);
+        t = (dot(fragPos, heightAxis) - heightRange.x) / max(heightRange.y - heightRange.x, 1e-6);
     else
         t = length(fragPos) / max(maxDist, 1e-6);
     finalColor = vec4(jet(t), opacity);

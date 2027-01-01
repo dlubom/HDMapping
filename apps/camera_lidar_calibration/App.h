@@ -7,6 +7,7 @@
 #include <CalibCore/PointCloud.h>
 #include <Eigen/Geometry>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,15 @@ struct AppState
     bool showLidarModel = true;
     bool showCameraModel = true;
     CameraBody cameraBody = CameraBody::Insta360X5;
+
+    //! Up (against gravity) in the loaded cloud's LiDAR frame, from the
+    //! lidar_odometry_step_1 pose of its chunk; unset when there is none.
+    std::optional<Eigen::Vector3f> gravityUp;
+    //! Orbit the 3D view around gravityUp, so a tilted scan shows level.
+    //! Changes only the view, never the data or the calibration.
+    bool levelView = true;
+    //! Sets the 3D view's orbit axis from levelView and gravityUp.
+    void applyViewLevel();
 
     //! Width of the Controls panel on the right, px; dragging its left edge changes it.
     float panelW = 340.f;

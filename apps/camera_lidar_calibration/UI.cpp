@@ -809,6 +809,17 @@ void UI::panelVisualization(AppState& state)
     ImGui::Combo("Color mode", &vp.colorMode, modes, 4);
     ImGui::PopItemWidth();
 
+    ImGui::BeginDisabled(!state.gravityUp);
+    if (ImGui::Checkbox("Level view (IMU gravity)", &state.levelView))
+        state.applyViewLevel();
+    ImGui::EndDisabled();
+    helpMarker(
+        state.gravityUp ? "Orbits the 3D view around gravity, from the IMU-based pose lidar_odometry_step_1\n"
+                          "wrote for this chunk, so a tilted scan shows level. The cloud and the calibration\n"
+                          "stay in the LiDAR frame."
+                        : "Needs a lidar_odometry_step_1 chunk (scan_lio_N.laz) with session_poses.mrp\n"
+                          "next to it. Without it the view orbits around the LiDAR's own z axis.");
+
     ImGui::Checkbox("Show compass/ruler (C)", &state.showCompassRuler);
     ImGui::Checkbox("Lidar model", &state.showLidarModel);
     ImGui::SameLine();

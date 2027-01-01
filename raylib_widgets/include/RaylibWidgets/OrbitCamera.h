@@ -20,6 +20,11 @@ namespace raylib_widgets
         float elevation = 25.f; // degrees
         float distance = 30.f;
         Vector3 target = { 0.f, 0.f, 0.f };
+        //! Rotation from the orbit's own frame (azimuth/elevation measured around
+        //! +y) to the world drawn in. Identity: orbit around world +y as before.
+        //! Set it to orbit around another "up", e.g. gravity in a tilted
+        //! sensor's frame, so the view can show that sensor's data level.
+        Quaternion upRotation = { 0.f, 0.f, 0.f, 1.f };
 
         // Center-of-rotation ("target") smooth-transition state, mirroring
         // multi_view_tls_registration's rotation_center/new_rotation_center/

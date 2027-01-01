@@ -13,13 +13,11 @@ namespace raylib_widgets
     {
         float az = azimuth * (float)DEG2RAD;
         float el = elevation * (float)DEG2RAD;
-        Vector3 pos = { target.x + distance * std::cos(el) * std::sin(az),
-                        target.y + distance * std::sin(el),
-                        target.z + distance * std::cos(el) * std::cos(az) };
+        Vector3 offset = { distance * std::cos(el) * std::sin(az), distance * std::sin(el), distance * std::cos(el) * std::cos(az) };
         Camera3D cam;
-        cam.position = pos;
+        cam.position = Vector3Add(target, Vector3RotateByQuaternion(offset, upRotation));
         cam.target = target;
-        cam.up = { 0.f, 1.f, 0.f };
+        cam.up = Vector3RotateByQuaternion({ 0.f, 1.f, 0.f }, upRotation);
         if (sphericalOrtho)
         {
             cam.fovy = sphericalOrthoHeight;

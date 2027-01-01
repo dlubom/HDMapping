@@ -84,6 +84,7 @@ void Renderer::initPointShader()
         locDecim = rlGetLocationUniform(pointShader.id, "drawDecim");
         locColorMode = rlGetLocationUniform(pointShader.id, "colorMode");
         locHeightRange = rlGetLocationUniform(pointShader.id, "heightRange");
+        locHeightAxis = rlGetLocationUniform(pointShader.id, "heightAxis");
         locMaxDist = rlGetLocationUniform(pointShader.id, "maxDist");
         locOpacity = rlGetLocationUniform(pointShader.id, "opacity");
         locCamXform = rlGetLocationUniform(pointShader.id, "lidarToCam");
@@ -281,8 +282,16 @@ void Renderer::draw3DCloud(
     float mz = std::max(std::fabs(cloud.minZ), std::fabs(cloud.maxZ));
     float maxDist = std::sqrt(mx * mx + my * my + mz * mz);
 
-    // heightRange is in raylib Y, which carries lidar Z
-    float heightRange[2] = { cloud.minZ, cloud.maxZ };
+    // Height along vp.heightAxis (raylib world); without a range for it, along raylib Y = lidar Z
+    const bool axisRange = vp.heightMax > vp.heightMin;
+    float heightRange[2] = { axisRange ? vp.heightMin : cloud.minZ, axisRange ? vp.heightMax : cloud.maxZ };
+    float heightAxis[3] = { 0.f, 1.f, 0.f };
+    if (axisRange)
+    {
+        heightAxis[0] = vp.heightAxis.x;
+        heightAxis[1] = vp.heightAxis.y;
+        heightAxis[2] = vp.heightAxis.z;
+    }
 
     int colorMode = vp.colorMode;
     if (colorMode == 3 && !hasImage)
@@ -307,6 +316,7 @@ void Renderer::draw3DCloud(
     rlSetUniform(locDecim, &vp.drawDecim, RL_SHADER_UNIFORM_INT, 1);
     rlSetUniform(locColorMode, &colorMode, RL_SHADER_UNIFORM_INT, 1);
     rlSetUniform(locHeightRange, heightRange, RL_SHADER_UNIFORM_VEC2, 1);
+    rlSetUniform(locHeightAxis, heightAxis, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(locMaxDist, &maxDist, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(locOpacity, &vp.opacity, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniformMatrix(locCamXform, camXform);
@@ -391,8 +401,8 @@ void Renderer::drawCameraFrustum(const Intrinsics& K, const Extrinsics& E, int i
 void Renderer::drawAxes(float len)
 {
     DrawLine3D({ 0, 0, 0 }, { len, 0, 0 }, RED); // X
-    DrawLine3D({ 0, 0, 0 }, { 0, len, 0 }, GREEN); // Y (= LiDAR Z = up)
-    DrawLine3D({ 0, 0, 0 }, { 0, 0, -len }, BLUE); // Z (= LiDAR Y)
+    DrawLine3D({ 0, 0, 0 }, { 0, 0, -len }, GREEN); // LiDAR Y (raylib -z)
+    DrawLine3D({ 0, 0, 0 }, { 0, len, 0 }, BLUE); // LiDAR Z (raylib y)
 }
 
 // ── Sensor models ─────────────────────────────────────────────────────────────
