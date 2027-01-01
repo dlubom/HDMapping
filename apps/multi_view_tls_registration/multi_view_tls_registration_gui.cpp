@@ -42,6 +42,7 @@
 #include <Core/fmt_filesystem.hpp>
 #include <Core/georeferenced_export.h>
 #include <Core/gnss.h>
+#include <Core/gnss_filter_json.h>
 #include <Core/icp.h>
 #include <Core/manual_pose_graph_loop_closure.h>
 #include <Core/ndt.h>
@@ -180,7 +181,8 @@ enum ColorScheme
     CS_GRAD_INTENS, // gradient based on intensity
     CS_GRAD_ELEV, // gradient based on elevation
     CS_GRAD_DIST, // gradient based on distance from rotation center
-    CS_FOLLOW // valid for trajectory
+    CS_FOLLOW, // valid for trajectory
+    CS_RGB // the points' own colors (tls_registration.rgb_colors)
 };
 
 struct AppStateBase
@@ -265,7 +267,7 @@ CloudAccumulator cloud_accumulator;
 // This frame's 3D model-view-projection matrix, captured right after the
 // camera transform is set up in display() (before the projection/modelview
 // stack gets reset to the 2D screen ortho for ImGui -- see
-// raylib_widgets::end3DMatrixStack()). renderLoopClosureLabels() uses it to
+// raylib_widgets::end3DMatrixStack()). renderScanNumbers() uses it to
 // project pose world positions to screen space for DrawText, since it runs
 // after that reset (2D text needs the 2D ortho active, but still needs to
 // know where each 3D point landed on screen).
@@ -276,7 +278,7 @@ Matrix frame_mvp_3d{};
 void observationPickingRender(const ObservationPicking& observation_picking);
 void renderLoopClosure(
     PointClouds& point_clouds_container, int index_loop_closure_source, int index_loop_closure_target, int before, int after);
-void renderLoopClosureLabels(PointClouds& point_clouds_container);
+void renderScanNumbers(PointClouds& point_clouds_container);
 void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& center, Color color);
 void renderGroundControlPoints(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container);
 void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container);
@@ -1061,6 +1063,39 @@ int index_end = 0;
 //! Manual loop closure draws the trajectory only from index_begin to index_end (LIO segments editor)
 bool loop_closure_trajectory_in_range = false;
 
+//! Which scan numbers (and, in manual loop closure, edge numbers) are drawn; the order matches scanNumbersCombo()
+enum class ScanNumbers
+{
+    None,
+    All,
+    InRange,
+};
+ScanNumbers scan_numbers = ScanNumbers::None;
+
+//! Scans [first, last) of the index_begin - index_end range
+static std::pair<size_t, size_t> scanIndexRange(size_t scan_count)
+{
+    if (index_begin < 0 || index_end < index_begin)
+        return { 0, 0 };
+    return { std::min(static_cast<size_t>(index_begin), scan_count), std::min(static_cast<size_t>(index_end) + 1, scan_count) };
+}
+
+//! Selects scan_numbers; shared by the manual loop closure and LIO segments editor windows
+static void scanNumbersCombo(const char* label)
+{
+    int numbers = static_cast<int>(scan_numbers);
+    ImGui::SetNextItemWidth(ImGuiNumberWidth);
+    if (ImGui::Combo(label, &numbers, "None\0All\0In index range\0"))
+        scan_numbers = static_cast<ScanNumbers>(numbers);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "'In index range' uses 'index from' to 'index to' of the LIO segments editor (now %d - %d).\n"
+            "Manual loop closure also shows the numbers of edges with either scan in the range.\n"
+            "The setting is shared by both windows.",
+            index_begin,
+            index_end);
+}
+
 ColorScheme csPointCloud = CS_GRAD_INTENS;
 ColorScheme csTrajectory = CS_SOLID;
 int pointCloudColormap = 0;
@@ -1081,6 +1116,8 @@ ScanColorMode scanColorModeFromScheme(ColorScheme cs)
         return ScanColorMode::Elevation;
     case CS_GRAD_DIST:
         return ScanColorMode::Distance;
+    case CS_RGB:
+        return ScanColorMode::Rgb;
     default:
         return ScanColorMode::Flat;
     }
@@ -2350,6 +2387,8 @@ void loop_closure_gui()
                 index_begin,
                 index_end);
 
+        scanNumbersCombo("Scan and edge numbers");
+
         ImGui::Text("Num edge extended:");
 
         ImGui::Text("before: ");
@@ -2434,6 +2473,8 @@ void lio_segments_gui()
         if (index_end >= session.point_clouds_container.point_clouds.size() - 1)
             index_end = session.point_clouds_container.point_clouds.size() - 1;
         ImGui::PopItemWidth();
+
+        scanNumbersCombo("Scan numbers");
 
         ImGui::Text("Selection: ");
         ImGui::SameLine();
@@ -2882,8 +2923,9 @@ static void importGroundControlPointsFromKml(const std::string& file_name)
         file_name);
 }
 
-//! Writes the session's GCPs, CPs (control_points.geojson) and trajectory (trajectories.geojson) in WGS84 to `folder`,
-//! for QGIS. Positions are the session frame plus its offset, unprojected with the session's ENU origin.
+//! Writes the session's GCPs, CPs (control_points.geojson), trajectory (trajectories.geojson) and GNSS measurements with
+//! their filter result (gnss_points.geojson) in WGS84 to `folder`, for QGIS. Positions are the session frame plus its
+//! offset, unprojected with the session's ENU origin.
 static void exportForQgis(const std::filesystem::path& folder)
 {
     const Eigen::Vector3d offset = session.point_clouds_container.offset;
@@ -2929,10 +2971,29 @@ static void exportForQgis(const std::filesystem::path& folder)
         { "name", session.session_file_name.empty() ? "trajectory" : std::filesystem::path(session.session_file_name).stem().string() }
     };
 
+    const GNSS& gnss = tls_registration.gnss;
+    std::vector<GeoJsonFeature> gnss_points;
+    for (const auto& p : gnss.gnss_poses)
+    {
+        GeoJsonFeature feature{ { Eigen::Vector3d(p.lat, p.lon, p.h_wgs84) },
+                                { { "timestamp", p.timestamp },
+                                  { "fix_quality", static_cast<int>(p.fix_quality) },
+                                  { "hdop", p.hdop },
+                                  { "satellites", static_cast<int>(p.satelites_tracked) },
+                                  { "accepted", gnss.accepts(p) } } };
+        if (p.vdop)
+            feature.properties["vdop"] = *p.vdop;
+        if (p.pdop)
+            feature.properties["pdop"] = *p.pdop;
+        gnss_points.push_back(feature);
+    }
+
     const bool written = lla.size() == enu.size() && writeGeoJson(folder / "control_points.geojson", points) &&
-        writeGeoJson(folder / "trajectories.geojson", { trajectory });
+        writeGeoJson(folder / "trajectories.geojson", { trajectory }) &&
+        (gnss_points.empty() || writeGeoJson(folder / "gnss_points.geojson", gnss_points));
     if (written)
-        spdlog::info("Wrote {} GCP/CP(s) and the trajectory for QGIS to '{}'", points.size(), folder.string());
+        spdlog::info(
+            "Wrote {} GCP/CP(s), the trajectory and {} GNSS point(s) for QGIS to '{}'", points.size(), gnss_points.size(), folder.string());
     else
         pfd::message("Export for QGIS", "Can't write to '" + folder.string() + "', see the log.", pfd::choice::ok, pfd::icon::error);
 }
@@ -2991,8 +3052,13 @@ static void writeGnssTumToSessionFile(const std::string& path, const GNSS& gnss,
                   { "enu_y", p.enu_y },
                   { "enu_z", p.enu_z },
                   { "dist_xy_along", p.dist_xy_along } });
+            if (p.vdop)
+                jgnss.back()["vdop"] = *p.vdop;
+            if (p.pdop)
+                jgnss.back()["pdop"] = *p.pdop;
         }
         data["gnss_measurements"] = jgnss;
+        data["gnss_filter"] = gnss_filter_to_json(gnss.filter);
 
         nlohmann::json jtum = nlohmann::json::array();
         for (const auto& p : tum.tum_poses)
@@ -3073,10 +3139,16 @@ static void readGnssTumFromSessionFile(const std::string& path, GNSS& gnss, TUM&
                 p.enu_y = j.value("enu_y", 0.0);
                 p.enu_z = j.value("enu_z", 0.0);
                 p.dist_xy_along = j.value("dist_xy_along", 0.0);
+                if (j.contains("vdop"))
+                    p.vdop = j["vdop"].get<double>();
+                if (j.contains("pdop"))
+                    p.pdop = j["pdop"].get<double>();
                 gnss.gnss_poses.push_back(p);
             }
             spdlog::info("Loaded {} GNSS measurement(s) from session '{}'", gnss.gnss_poses.size(), path);
         }
+
+        gnss.filter = data.contains("gnss_filter") ? gnss_filter_from_json(data["gnss_filter"]) : GnssFilter{};
 
         if (data.contains("tum_trajectory"))
         {
@@ -3103,12 +3175,58 @@ static void readGnssTumFromSessionFile(const std::string& path, GNSS& gnss, TUM&
     }
 }
 
-void loadSession(const std::string& session_file_name)
+//! Uploads all clouds after a load or a change of tls_registration.rgb_colors, and shows RGB if a cloud has colors.
+void uploadClouds()
 {
-    spdlog::info("Session file: '{}'", session_file_name);
+    const auto& clouds = session.point_clouds_container.point_clouds;
+    scan_renderer.setUploadColors(tls_registration.rgb_colors);
+    scan_renderer.rebuildAll(clouds);
 
+    const bool show_rgb = tls_registration.rgb_colors &&
+        std::any_of(clouds.begin(),
+                    clouds.end(),
+                    [](const PointCloud& pc)
+                    {
+                        return pc.has_colors();
+                    });
+    if (show_rgb)
+        csPointCloud = CS_RGB;
+    else if (csPointCloud == CS_RGB)
+        csPointCloud = CS_GRAD_INTENS;
+}
+
+//! Drops the current session with its GNSS and TUM data, so that nothing of it is saved into the session opened next.
+//! Display settings stay.
+void closeSession()
+{
+    session.clear();
+    session.session_file_name.clear();
+    session.working_directory.clear();
+
+    GNSS gnss;
+    gnss.show_correspondences = tls_registration.gnss.show_correspondences;
+    tls_registration.gnss = gnss;
+    tls_registration.tum.tum_poses.clear();
+    tls_registration.tum.version++;
+
+    session_file_name.clear();
+    session_loaded = false;
+    session_total_number_of_points = 0;
+    index_loop_closure_source = 0;
+    index_loop_closure_target = 0;
+    index_begin = 0;
+    index_end = 0;
+    scan_renderer.rebuildAll(session.point_clouds_container.point_clouds);
+    SetWindowTitle(winTitle.c_str());
+}
+
+void loadSession(const std::string& file_name)
+{
+    spdlog::info("Session file: '{}'", file_name);
+
+    closeSession();
     if (session.load(
-            fs::path(session_file_name).string(),
+            fs::path(file_name).string(),
             tls_registration.is_decimate,
             tls_registration.bucket_x,
             tls_registration.bucket_y,
@@ -3116,10 +3234,11 @@ void loadSession(const std::string& session_file_name)
             tls_registration.calculate_offset))
     {
         session_loaded = true;
+        session_file_name = file_name;
         index_begin = 0;
         index_end = session.point_clouds_container.point_clouds.size() - 1;
 
-        std::string newTitle = winTitle + " - " + truncPath(session_file_name);
+        std::string newTitle = winTitle + " - " + truncPath(file_name);
         SetWindowTitle(newTitle.c_str());
 
         for (const auto& pc : session.point_clouds_container.point_clouds)
@@ -3127,11 +3246,19 @@ void loadSession(const std::string& session_file_name)
 
         session_dims = session.point_clouds_container.compute_point_cloud_dimension();
 
-        scan_renderer.rebuildAll(session.point_clouds_container.point_clouds);
+        uploadClouds();
 
         // Restore the ENU projection origin and the GNSS / TUM tracks that
         // writeGnssTumToSessionFile() stored alongside the core session data.
-        readGnssTumFromSessionFile(fs::path(session_file_name).string(), tls_registration.gnss, tls_registration.tum);
+        readGnssTumFromSessionFile(fs::path(file_name).string(), tls_registration.gnss, tls_registration.tum);
+    }
+    else
+    {
+        // The session is only partly read: saving it would overwrite good poses.
+        closeSession();
+        spdlog::error("Failed loading session '{}'", file_name);
+        [[maybe_unused]] pfd::message message("Open session", "Could not load session:\n" + file_name, pfd::choice::ok, pfd::icon::error);
+        message.result();
     }
 }
 
@@ -3174,18 +3301,32 @@ void loadSessionFromPath(const std::string& path)
     }
 
     setLocationHintFromFile(path);
-    session_file_name = path;
     loadSession(path);
 }
 
 void openSession()
 {
-    session_file_name = mandeye::fd::OpenFileDialogOneFile("Open session", mandeye::fd::Session_filter);
+    const std::string file_name = mandeye::fd::OpenFileDialogOneFile("Open session", mandeye::fd::Session_filter);
 
-    if (session_file_name.size() > 0)
+    if (file_name.size() > 0)
     {
-        loadSession(session_file_name);
+        loadSession(file_name);
     }
+}
+
+//! Writes a cloud to a .laz that the session refers to, with its colors if tls_registration.rgb_colors is on.
+bool exportSessionCloud(const std::string& file_name, const PointCloud& pc)
+{
+    return exportLaz(
+        file_name,
+        pc.points_local,
+        pc.intensities,
+        pc.timestamps,
+        0.0,
+        0.0,
+        0.0,
+        nullptr,
+        tls_registration.rgb_colors && pc.has_colors() ? &pc.colors : nullptr);
 }
 
 // Writes clouds that have no .laz on disk yet (laz_in_memory_only, e.g. e57 scans) into `dir`
@@ -3200,7 +3341,7 @@ void exportInMemoryPointClouds(const fs::path& dir, bool visible_only)
 
         const std::string laz_file_name = (dir / fs::path(pc.file_name).filename()).string();
         spdlog::info("Saving in-memory point cloud to: '{}'", laz_file_name);
-        if (exportLaz(laz_file_name, pc.points_local, pc.intensities, pc.timestamps))
+        if (exportSessionCloud(laz_file_name, pc))
         {
             pc.file_name = laz_file_name;
             pc.laz_in_memory_only = false;
@@ -3280,6 +3421,8 @@ void finalizeScanSession(const std::string& sourceDir, bool fillInSession)
         session_total_number_of_points += pc.points_local.size();
 
     session_dims = session.point_clouds_container.compute_point_cloud_dimension();
+    if (tls_registration.rgb_colors)
+        uploadClouds();
 
     if (fillInSession && !session.point_clouds_container.point_clouds.empty())
     {
@@ -3366,7 +3509,7 @@ void finalizeScanSession(const std::string& sourceDir, bool fillInSession)
                     auto fpath = dir / fs::path(pc.file_name).filename();
 
                     session.point_clouds_container.point_clouds[i].file_name = fpath.string();
-                    exportLaz(fpath.string(), pc.points_local, pc.intensities, pc.timestamps);
+                    exportSessionCloud(fpath.string(), pc);
 
                     // saving terajectory file
                     auto pathtrj = dir / ("trajectory_lio_" + std::to_string(i) + ".csv");
@@ -3425,7 +3568,10 @@ void openLaz(bool fillInSession)
     if (input_file_names.size() == 0)
         return; // dialog cancelled -- leave any already-loaded session untouched
 
-    session.point_clouds_container.point_clouds.clear();
+    // The offset shown in Settings is subtracted from the scans while they are read, so it stays.
+    const Eigen::Vector3d offset = session.point_clouds_container.offset;
+    closeSession();
+    session.point_clouds_container.offset = offset;
     session.working_directory = fs::path(input_file_names[0]).parent_path().string();
 
     spdlog::info("Creating session from las/laz files:");
@@ -3440,9 +3586,16 @@ void openLaz(bool fillInSession)
             tls_registration.bucket_z,
             tls_registration.calculate_offset,
             session.load_cache_mode))
+    {
+        closeSession();
+        session.point_clouds_container.offset = offset;
         spdlog::error("Error loading session! Check input files laz/las");
-    else
-        spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
+        [[maybe_unused]] pfd::message message(
+            "Open las/laz", "Could not load the selected las/laz file(s).", pfd::choice::ok, pfd::icon::error);
+        message.result();
+        return;
+    }
+    spdlog::info("Loaded: {} point_clouds", session.point_clouds_container.point_clouds.size());
 
     finalizeScanSession(fs::path(input_file_names[0]).parent_path().string(), fillInSession);
 }
@@ -3539,6 +3692,7 @@ void loadE57Files(const std::vector<std::string>& input_file_names, bool fillInS
         return;
     }
 
+    closeSession();
     session.point_clouds_container.point_clouds = std::move(loaded);
     session.working_directory = fs::path(input_file_names[0]).parent_path().string();
     spdlog::info(
@@ -3888,6 +4042,13 @@ void settings_gui()
 
         ImGui::Checkbox("Downsample during load", &tls_registration.is_decimate);
         ImGui::Checkbox("Loading Point Cloud Cache Mode", &session.load_cache_mode);
+        if (ImGui::Checkbox("RGB colors in las/laz (experimental)", &tls_registration.rgb_colors))
+            uploadClouds();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Show the RGB colors of clouds that have them, and write them to exported las/laz files.\n"
+                "In merged exports, clouds without colors get grey from their intensity.\n"
+                "Turn it on before 'Open las/laz' with 'Fill in session', which writes the cloud to a new file.");
 
         ImGui::Text("Bucket [m]:");
         ImGui::PushItemWidth(ImGuiNumberWidth);
@@ -4500,16 +4661,13 @@ void renderLoopClosure(
     // zoom (app_state.camera.euler.translate.z) so it stays visible next to the point cloud.
     // Only the LIO segments editor's index range when that is chosen and a range is set.
     size_t trail_begin = 0;
-    size_t trail_end = pointClouds.size() - 1;
-    if (loop_closure_trajectory_in_range && index_end > index_begin && static_cast<size_t>(index_begin) < pointClouds.size())
-    {
-        trail_begin = static_cast<size_t>(index_begin);
-        trail_end = std::min(static_cast<size_t>(index_end), pointClouds.size() - 1);
-    }
+    size_t trail_end = pointClouds.size();
+    if (loop_closure_trajectory_in_range && index_end > index_begin)
+        std::tie(trail_begin, trail_end) = scanIndexRange(pointClouds.size());
     const float tubeRadius = std::max(0.005f, fabsf(app_state.camera.euler.translate.z) * 0.001f);
     bool first = true;
     Vector3 prev{};
-    for (size_t i = trail_begin; i <= trail_end; ++i)
+    for (size_t i = trail_begin; i < trail_end; ++i)
     {
         const auto& pc = pointClouds[i];
         Vector3 p = Vector3{ static_cast<float>(pc.m_pose.translation().x()),
@@ -4581,7 +4739,7 @@ void renderLoopClosure(
 // Was GroundControlPoints::draw_ellipse() (core/src/ground_control_points.cpp)
 // -- a GL_LINE_LOOP quad per lat/long grid cell. rlgl's rlBegin() has no
 // LOOP/STRIP mode (only RL_LINES/RL_TRIANGLES/RL_QUADS -- see
-// renderLoopClosureLabels()'s comment for the same constraint elsewhere in
+// renderScanNumbers()'s comment for the same constraint elsewhere in
 // this file), so each cell's 4-vertex loop is emitted as 4 independent line
 // segments instead. nstd is dropped: the only caller always passed 1.0.
 void drawUncertaintyEllipse(const Eigen::Matrix3d& covar, const Eigen::Vector3d& mean, Color color)
@@ -4642,7 +4800,7 @@ void drawEllipsoid(const Eigen::Matrix3d& transform, const Eigen::Vector3d& cent
 // active, same as renderLoopClosure()'s DrawSphere/DrawCylinderEx calls --
 // no BeginMode3D needed). Name/height text labels are handled separately by
 // renderGroundControlPointsLabels() (2D screen-space DrawText, same
-// reasoning as renderLoopClosureLabels()).
+// reasoning as renderScanNumbers()).
 // Marks the GCP whose Link/Remove button is hovered in the GCP window: a sphere and a tall beacon line so it can be
 // found at any zoom, yellow for Link (plus a preview line to the picked node), red for Remove.
 static void renderHoveredGroundControlPoint(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
@@ -4760,31 +4918,16 @@ void renderGNSS(const GNSS& gnss, const PointClouds& point_clouds_container)
         {
             for (size_t i = 0; i < gnss.gnss_poses.size(); ++i)
             {
-                double time_stamp = gnss.gnss_poses[i].timestamp;
-
-                auto it = std::lower_bound(
-                    pc.local_trajectory.begin(),
-                    pc.local_trajectory.end(),
-                    time_stamp,
-                    [](const PointCloud::LocalTrajectoryNode& lhs, const double& time) -> bool
-                    {
-                        return lhs.timestamps.first < time;
-                    });
-
-                size_t index = static_cast<size_t>(it - pc.local_trajectory.begin());
-
-                if (index > 0 && index < pc.local_trajectory.size())
+                // The same pairs as Pose Graph SLAM: rejected GNSS poses get no line.
+                if (const auto index = gnss.matching_trajectory_node(pc, i))
                 {
-                    if (fabs(time_stamp - pc.local_trajectory[index].timestamps.first) < 10e12)
-                    {
-                        auto m = pc.m_pose * pc.local_trajectory[index].m_pose;
-                        rlVertex3f(static_cast<float>(m(0, 3)), static_cast<float>(m(1, 3)), static_cast<float>(m(2, 3)));
+                    auto m = pc.m_pose * pc.local_trajectory[*index].m_pose;
+                    rlVertex3f(static_cast<float>(m(0, 3)), static_cast<float>(m(1, 3)), static_cast<float>(m(2, 3)));
 
-                        rlVertex3f(
-                            static_cast<float>(gnss.gnss_poses[i].enu_x - point_clouds_container.offset.x()),
-                            static_cast<float>(gnss.gnss_poses[i].enu_y - point_clouds_container.offset.y()),
-                            static_cast<float>(gnss.gnss_poses[i].enu_z - point_clouds_container.offset.z()));
-                    }
+                    rlVertex3f(
+                        static_cast<float>(gnss.gnss_poses[i].enu_x - point_clouds_container.offset.x()),
+                        static_cast<float>(gnss.gnss_poses[i].enu_y - point_clouds_container.offset.y()),
+                        static_cast<float>(gnss.gnss_poses[i].enu_z - point_clouds_container.offset.z()));
                 }
             }
         }
@@ -5090,9 +5233,21 @@ namespace
     }
 } // namespace
 
-void renderLoopClosureLabels(PointClouds& point_clouds_container)
+void renderScanNumbers(PointClouds& point_clouds_container)
 {
+    if (scan_numbers == ScanNumbers::None)
+        return;
+
     auto& pointClouds = point_clouds_container.point_clouds;
+
+    size_t first = 0;
+    size_t last = pointClouds.size();
+    if (scan_numbers == ScanNumbers::InRange)
+        std::tie(first, last) = scanIndexRange(pointClouds.size());
+    const auto in_range = [first, last](int index)
+    {
+        return static_cast<size_t>(index) >= first && static_cast<size_t>(index) < last;
+    };
 
     // io.DisplaySize, not GetScreenWidth()/GetScreenHeight(): must match
     // whatever reshape() last set the actual GL viewport to (see
@@ -5102,17 +5257,39 @@ void renderLoopClosureLabels(PointClouds& point_clouds_container)
     float screenW = io.DisplaySize.x;
     float screenH = io.DisplaySize.y;
 
-    for (size_t i = 0; i < pointClouds.size(); ++i)
+    // Manual loop closure always draws scans at m_pose; the LIO segments editor can show the initial pose or a gizmo drag.
+    const auto shown_position = [&](size_t i) -> Eigen::Vector3d
     {
-        Vector2 screen = worldToScreen(pointClouds[i].m_pose.translation(), screenW, screenH);
+        if (!is_loop_closure_gui)
+        {
+            if (point_clouds_container.show_with_initial_pose)
+                return pointClouds[i].m_initial_pose.translation();
+            if (isGizmoDragging() && i >= static_cast<size_t>(gizmo_drag_first_index) &&
+                i - gizmo_drag_first_index < gizmo_drag_preview_poses.size())
+                return gizmo_drag_preview_poses[i - gizmo_drag_first_index].translation();
+        }
+        return pointClouds[i].m_pose.translation();
+    };
+
+    for (size_t i = first; i < last; ++i)
+    {
+        Vector2 screen = worldToScreen(shown_position(i), screenW, screenH);
         drawOutlinedText(TextFormat("%d", static_cast<int>(i)), screen, 20, WHITE);
     }
+
+    // Edges are drawn only by manual loop closure.
+    if (!is_loop_closure_gui)
+        return;
 
     for (size_t i = 0; i < session.pose_graph_loop_closure.edges.size(); ++i)
     {
         const auto& edge = session.pose_graph_loop_closure.edges[i];
         if (edge.index_from < 0 || static_cast<size_t>(edge.index_from) >= pointClouds.size() || edge.index_to < 0 ||
             static_cast<size_t>(edge.index_to) >= pointClouds.size())
+        {
+            continue;
+        }
+        if (!in_range(edge.index_from) && !in_range(edge.index_to))
         {
             continue;
         }
@@ -5129,9 +5306,9 @@ void renderLoopClosureLabels(PointClouds& point_clouds_container)
 
 // Was GroundControlPoints::render()'s glRasterPos3f + glutBitmapString
 // calls -- same reasoning as
-// renderLoopClosureLabels() (no matrix-anchored bitmap fonts under core
+// renderScanNumbers() (no matrix-anchored bitmap fonts under core
 // profile), projected to screen space and drawn with DrawText instead.
-// Must run after end3DMatrixStack(), like renderLoopClosureLabels().
+// Must run after end3DMatrixStack(), like renderScanNumbers().
 void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_points, const PointClouds& point_clouds_container)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -5147,7 +5324,7 @@ void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_p
 
         // LiDAR center (z+h), ground plane (z) and name (z+h+0.1) sit
         // world-space centimeters apart -- at any normal zoom that's the
-        // same handful of screen pixels, so unlike renderLoopClosureLabels()
+        // same handful of screen pixels, so unlike renderScanNumbers()
         // (one label per anchor) these three share a single screen anchor
         // and stack via drawOutlinedText's `line` instead of relying on
         // their (invisible-on-screen) 3D separation.
@@ -5156,7 +5333,7 @@ void renderGroundControlPointsLabels(const GroundControlPoints& ground_control_p
         // was glColor3f(0, 0, 0) -- plain black text with no outline in the
         // GLUT original; drawOutlinedText always outlines in black, so
         // black text would vanish. WHITE instead, matching
-        // renderLoopClosureLabels()'s index labels.
+        // renderScanNumbers()'s index labels.
         drawOutlinedText(gcp.name, anchor, 22, WHITE, 2);
         drawOutlinedText(TextFormat("GCP_%d: LiDAR center", static_cast<int>(i)), anchor, 14, markColor, 1);
         drawOutlinedText(TextFormat("GCP_%d: 'plane on the ground'", static_cast<int>(i)), anchor, 14, markColor, 0);
@@ -5921,7 +6098,8 @@ void display()
         }
     }
 
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+    // Without scans, saving would only overwrite a session with an empty one.
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false) && !session.point_clouds_container.point_clouds.empty())
     {
         if (io.KeyShift)
             saveSubsession();
@@ -6087,7 +6265,7 @@ void display()
                         spdlog::info("laz file to save: '{}'", output_file_name);
 
                         if (output_file_name.size() > 0)
-                            save_all_to_las(session, output_file_name, true, skip_ts_0);
+                            save_all_to_las(session, output_file_name, true, skip_ts_0, tls_registration.rgb_colors);
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("As one local scan transformed via inverse pose of first scan");
@@ -6098,7 +6276,7 @@ void display()
                         spdlog::info("laz file to save: '{}'", output_file_name);
 
                         if (output_file_name.size() > 0)
-                            save_all_to_las(session, output_file_name, false, skip_ts_0);
+                            save_all_to_las(session, output_file_name, false, skip_ts_0, tls_registration.rgb_colors);
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip(
@@ -6109,14 +6287,14 @@ void display()
                     {
                         std::string output_folder_name_separately = "";
                         output_folder_name_separately = mandeye::fd::SelectFolder("Choose folder");
-                        save_separately_to_las(session, output_folder_name_separately, ".laz");
+                        save_separately_to_las(session, output_folder_name_separately, ".laz", tls_registration.rgb_colors);
                     }
 
                     if (ImGui::MenuItem("Separate global scans (las)"))
                     {
                         std::string output_folder_name_separately = "";
                         output_folder_name_separately = mandeye::fd::SelectFolder("Choose folder");
-                        save_separately_to_las(session, output_folder_name_separately, ".las");
+                        save_separately_to_las(session, output_folder_name_separately, ".las", tls_registration.rgb_colors);
                     }
 
                     ImGui::EndMenu();
@@ -6406,11 +6584,15 @@ void display()
                         std::vector<Eigen::Vector3d> pointcloud;
                         std::vector<unsigned short> intensity;
                         std::vector<double> timestamps;
+                        std::vector<std::array<uint8_t, 3>> colors;
+                        const bool with_rgb =
+                            tls_registration.rgb_colors && any_visible_colors(session.point_clouds_container.point_clouds);
 
                         for (auto& p : session.point_clouds_container.point_clouds)
                         {
                             if (p.visible)
                             {
+                                const CloudRgb rgb(p);
                                 for (size_t i = 0; i < p.points_local.size(); i++)
                                 {
                                     const auto& pp = p.points_local[i];
@@ -6424,10 +6606,12 @@ void display()
                                         intensity.push_back(0);
                                     if (i < p.timestamps.size())
                                         timestamps.push_back(p.timestamps[i]);
+                                    if (with_rgb)
+                                        colors.push_back(rgb.at(i));
                                 }
                             }
                         }
-                        return std::tuple(pointcloud, intensity, timestamps);
+                        return std::tuple(pointcloud, intensity, timestamps, colors);
                     };
 
                     ImGui::Separator();
@@ -6447,9 +6631,17 @@ void display()
                         {
                             const auto output_file_name = mandeye::fd::SaveFileDialog(out_fn.c_str(), mandeye::fd::LAS_LAZ_filter, ".laz");
 
-                            const auto [pointcloud, intensity, timestamps] = prepareVisibleData();
+                            const auto [pointcloud, intensity, timestamps, colors] = prepareVisibleData();
                             const auto lla_points = tls_registration.gnss.unproject_using_proj(pointcloud);
-                            exportLazInCrs(output_file_name, lla_points, intensity, timestamps, crtName, tls_registration.gnss.geoid);
+                            exportLazInCrs(
+                                output_file_name,
+                                lla_points,
+                                intensity,
+                                timestamps,
+                                crtName,
+                                tls_registration.gnss.geoid,
+                                nullptr,
+                                &colors);
                         }
                     }
 
@@ -6485,7 +6677,8 @@ void display()
                     }
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         ImGui::SetTooltip(
-                            "Writes control_points.geojson (GCPs, CPs) and trajectories.geojson in WGS84 to a folder:\n"
+                            "Writes control_points.geojson (GCPs, CPs), trajectories.geojson and gnss_points.geojson\n"
+                            "(GNSS measurements and the GNSS filter result) in WGS84 to a folder:\n"
                             "drop them on QGIS. Heights are WGS84 ellipsoid heights. Needs a WGS84 reference (GNSS or KMZ/KML)");
 
                     ImGui::EndMenu();
@@ -6704,7 +6897,8 @@ void display()
                             /*xz_intersection=*/true,
                             /*yz_intersection=*/false,
                             /*xy_intersection=*/false,
-                            session.point_clouds_container.intersection_width);
+                            session.point_clouds_container.intersection_width,
+                            tls_registration.rgb_colors);
                     }
                 }
 
@@ -6728,7 +6922,8 @@ void display()
                             /*xz_intersection=*/false,
                             /*yz_intersection=*/true,
                             /*xy_intersection=*/false,
-                            session.point_clouds_container.intersection_width);
+                            session.point_clouds_container.intersection_width,
+                            tls_registration.rgb_colors);
                     }
                 }
 
@@ -6752,7 +6947,8 @@ void display()
                             /*xz_intersection=*/false,
                             /*yz_intersection=*/false,
                             /*xy_intersection=*/true,
-                            session.point_clouds_container.intersection_width);
+                            session.point_clouds_container.intersection_width,
+                            tls_registration.rgb_colors);
                     }
                 }
 
@@ -6873,6 +7069,13 @@ void display()
                         csPointCloud = CS_GRAD_DIST;
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Per-point colormap from distance to the rotation center");
+
+                    if (ImGui::MenuItem("> RGB (experimental)", nullptr, csPointCloud == CS_RGB, tls_registration.rgb_colors))
+                        csPointCloud = CS_RGB;
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip(
+                            "The points' own colors; clouds without colors are drawn in their solid color shaded by intensity.\n"
+                            "Needs 'RGB colors in las/laz' in Settings");
 
                     ImGui::SetNextItemWidth(ImGuiNumberWidth);
                     if (ImGui::Combo(
@@ -7184,8 +7387,8 @@ void display()
     // need (see raylib_widgets::end3DMatrixStack()'s comment).
     raylib_widgets::end3DMatrixStack(io.DisplaySize.x, io.DisplaySize.y);
 
-    if (is_loop_closure_gui)
-        renderLoopClosureLabels(session.point_clouds_container);
+    if (is_loop_closure_gui || (is_lio_segments_gui && !session.control_points.is_imgui))
+        renderScanNumbers(session.point_clouds_container);
 
     if (!session.control_points.is_imgui)
         renderGroundControlPointsLabels(session.ground_control_points, session.point_clouds_container);
