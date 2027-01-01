@@ -1,5 +1,7 @@
 #include "multi_view_tls_registration.h"
 #include <Core/export_laz.h>
+#include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <laszip/laszip_api.h>
 
@@ -331,14 +333,13 @@ void save_scale_board_to_laz(const Session& session, std::string output_file_nam
     std::vector<unsigned short> intensity;
     std::vector<double> timestamps;
 
-    float min_x = 1000000000.0;
-    float max_x = -1000000000.0;
-    float min_y = 1000000000.0;
-    float max_y = -1000000000.0;
-    float min_z = 1000000000.0;
-    float max_z = -1000000000.0;
-    float xy_incr = 0.001;
-    float z = 0.0;
+    double min_x = 1000000000.0;
+    double max_x = -1000000000.0;
+    double min_y = 1000000000.0;
+    double max_y = -1000000000.0;
+    double min_z = 1000000000.0;
+    double max_z = -1000000000.0;
+    double z = 0.0;
     if (side_len < 0.0)
     {
         for (auto& p : session.point_clouds_container.point_clouds)
@@ -389,27 +390,52 @@ void save_scale_board_to_laz(const Session& session, std::string output_file_nam
         min_y = -side_len / 2.0;
         max_x = side_len / 2.0;
         max_y = side_len / 2.0;
-        xy_incr = 0.2;
         z = 0.0;
     }
 
-    for (float x = min_x; x <= max_x; x += dec)
+    // Count in LazWriter's 0.1 mm units. Adding 1 mm to a float can stop advancing at 32768 m.
+    constexpr double units = 10000.0;
+    if (!std::isfinite(dec) || dec < 0.0001f || dec * units > UINT32_MAX || min_x > max_x || min_y > max_y)
     {
-        for (float y = min_y; y <= max_y; y += xy_incr)
+        std::cerr << "Invalid scale board spacing or extent" << std::endl;
+        return;
+    }
+    for (double value : { min_x, max_x, min_y, max_y, z })
+    {
+        if (!std::isfinite(value) || value * units < INT32_MIN || value * units > INT32_MAX)
         {
-            Eigen::Vector3d vp(x, y, z);
-            pointcloud.push_back(vp);
+            std::cerr << "Scale board outside LAS coordinate range" << std::endl;
+            return;
+        }
+    }
+
+    const int64_t x0 = std::llround(min_x * units), x1 = std::llround(max_x * units);
+    const int64_t y0 = std::llround(min_y * units), y1 = std::llround(max_y * units);
+    const int64_t line_step = std::llround(dec * units);
+    const int64_t point_step = side_len < 0.0 ? 10 : 2000; // 1 mm along trajectories, 20 cm on fixed-size boards
+    const auto vertical = ((x1 - x0) / line_step + 1) * ((y1 - y0) / point_step + 1);
+    const auto horizontal = ((y1 - y0) / line_step + 1) * ((x1 - x0) / point_step + 1);
+    if (vertical + horizontal > UINT32_MAX)
+    {
+        std::cerr << "Too many scale board points for LAS 1.2" << std::endl;
+        return;
+    }
+
+    for (int64_t x = x0; x <= x1; x += line_step)
+    {
+        for (int64_t y = y0; y <= y1; y += point_step)
+        {
+            pointcloud.emplace_back(static_cast<double>(x) / units, static_cast<double>(y) / units, z);
             intensity.push_back(0);
             timestamps.push_back(0.0);
         }
     }
 
-    for (float y = min_y; y <= max_y; y += dec)
+    for (int64_t y = y0; y <= y1; y += line_step)
     {
-        for (float x = min_x; x <= max_x; x += xy_incr)
+        for (int64_t x = x0; x <= x1; x += point_step)
         {
-            Eigen::Vector3d vp(x, y, z);
-            pointcloud.push_back(vp);
+            pointcloud.emplace_back(static_cast<double>(x) / units, static_cast<double>(y) / units, z);
             intensity.push_back(0);
             timestamps.push_back(0.0);
         }

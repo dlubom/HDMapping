@@ -19,12 +19,15 @@ add_executable(hdmapping_core_tests
     test_point_cloud_las_colors.cpp
     test_resso_scan_names.cpp
     test_save_poses.cpp
+    test_scale_board.cpp
+    ${REPOSITORY_DIRECTORY}/apps/multi_view_tls_registration/multi_view_tls_registration.cpp
     test_session_control_points.cpp
 )
 
 target_include_directories(hdmapping_core_tests PRIVATE
     ${THIRDPARTY_DIRECTORY}/doctest
     ${REPOSITORY_DIRECTORY}/core/include
+    ${REPOSITORY_DIRECTORY}/apps/multi_view_tls_registration
     ${EIGEN3_INCLUDE_DIR}
     ${LASZIP_INCLUDE_DIR}/LASzip/include
     ${THIRDPARTY_DIRECTORY}/json/include
