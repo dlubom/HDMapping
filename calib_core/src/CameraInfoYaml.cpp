@@ -85,6 +85,12 @@ namespace
     }
 } // namespace
 
+bool parseYamlImageDimension(const std::string& value, int& dimension)
+{
+    dimension = std::atoi(value.c_str());
+    return true;
+}
+
 bool loadCameraInfoYaml(const std::string& path, Intrinsics& K)
 {
     std::ifstream f(path);
