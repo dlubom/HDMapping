@@ -508,8 +508,10 @@ TEST_CASE("OpenCV YAML image dimensions must be positive integers")
     CHECK(dimension == 1920);
     REQUIRE(parseYamlImageDimension("1080", dimension));
     CHECK(dimension == 1080);
+    REQUIRE(parseYamlImageDimension(" +720\r", dimension));
+    CHECK(dimension == 720);
 
-    for (const char* value : { "192O", "108O", "12.5", "0", "-1", "", " # missing" })
+    for (const char* value : { "192O", "108O", "192#0", "12.5", "0", "-1", "", " # missing", "999999999999999999999" })
     {
         CAPTURE(std::string(value));
         CHECK_FALSE(parseYamlImageDimension(value, dimension));
